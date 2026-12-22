@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env*
+app/mediabunny.mjs
+app/aac.mjs
+public/*
+!public/favicon.svg
+!public/casco.webp
+!public/speech.mjs
+*.mp4
+*.srt
+*.webm

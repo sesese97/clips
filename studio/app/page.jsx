@@ -1,0 +1,2214 @@
+'use client'
+import React, { useState as state, useRef, useEffect, useMemo } from 'react'
+import {
+  BookOpen,
+  HelpCircle,
+  Plus,
+  Search,
+  Upload,
+  Scissors,
+  Play,
+  Pause,
+  Trash2,
+  RefreshCw,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  AudioLines,
+  Mic2,
+  ImagePlus,
+  X,
+  FileVideo,
+  Copy,
+  ShieldCheck,
+  SlidersHorizontal,
+  PenLine,
+  Link2,
+  LoaderCircle,
+  ExternalLink,
+  CirclePlay,
+  Info,
+  Share2,
+  FileUp,
+  AlignLeft,
+  Undo2,
+  Sparkles,
+} from 'lucide-react'
+import { PlatformPlayer } from './player.jsx'
+import { roster, teams, variants } from './nfl.mjs'
+import {
+  profiles,
+  correct,
+  highlight,
+  parseSubs,
+  fromLink,
+  makeCues,
+  glossary,
+  norm,
+  round,
+  clamp,
+  clock,
+  seconds,
+  subtract,
+  total,
+  pauses,
+  union,
+  matchLines,
+  srt,
+  locate,
+  clipClock,
+} from './engine.mjs'
+import { titleImage, draw, size, fileMeta, analyzeFile, encode, record, verify } from './media.mjs'
+const dicKey = 'clipsese-nombres-2'
+const presets = {
+  single: [{ x: 0.5, y: 0.5, z: 1 }],
+  fit: [{ x: 0.5, y: 0.5, z: 1 }],
+  pack: [
+    { x: 0.205, y: 0.26, z: 1.85 },
+    { x: 0.655, y: 0.56, z: 1.14 },
+  ],
+  pod: [
+    { x: 0.25, y: 0.5, z: 1.16 },
+    { x: 0.75, y: 0.5, z: 1.16 },
+  ],
+}
+function Flag() {
+  return (
+    <svg viewBox="0 0 36 32" className="symbol" aria-hidden="true">
+      <path d="M8 2h5L7 30H2zm9 0 19 14-25 14z" fill="currentColor" />
+      <path d="m20 10 8 6-11 6z" fill="#090a0d" />
+    </svg>
+  )
+}
+function Platform({ twitch }) {
+  return twitch ? (
+    <svg viewBox="0 0 24 24" fill="#aa71ff">
+      <path d="M4 1 1 5v16h6v3h3l3-3h5l5-5V1z" />
+      <path fill="#fff" d="M6 3h15v11l-4 4h-5l-3 3v-3H6z" />
+      <path stroke="#9146ff" strokeWidth="2" d="M12 7v5m5-5v5" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 28 22">
+      <rect x="0" y="1" rx="6" width="28" height="20" fill="#ff2438" />
+      <path d="M11 6l9 5-9 5z" fill="white" />
+    </svg>
+  )
+}
+function ProfileIcon({ kind }) {
+  if (kind === 'pod') return <Mic2 />
+  if (kind === 'pack')
+    return (
+      <svg
+        viewBox="0 0 32 32"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      >
+        <rect width="16" height="22" rx="2.5" x="12" y="5" transform="rotate(12 20 16)" />
+        <path d="M10 7 6 6Q4 6 4 8L2 25Q2 27 5 27L9 28M20 9l1 4 4 2-4 1-2 4-1-4-4-2 4-1-1-4Z" />
+      </svg>
+    )
+  return (
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+      <g transform="rotate(-40 16 16)">
+        <path d="M1 16Q8 1 25 8Q30 11 31 16Q16 34 1 16Z" transform="translate(0 0)" />
+        <path d="M7 10v12m18-12v12M10 16h12m-9-2v4m3-4v4m3-4v4" />
+      </g>
+    </svg>
+  )
+}
+function saveText(name, txt) {
+  const u = URL.createObjectURL(new Blob([txt], { type: 'text/plain;charset=utf-8' }))
+  const l = document.createElement('a')
+  l.download = name
+  l.href = u
+  l.click()
+  setTimeout(() => URL.revokeObjectURL(u), 30000)
+}
+function Time({ value, change, label }) {
+  const [v, set] = state(clock(value, true)),
+    focus = useRef(false)
+  useEffect(() => {
+    if (!focus.current) set(clock(value, true))
+  }, [value])
+  return (
+    <input
+      className="time"
+      aria-label={label}
+      value={v}
+      onFocus={(e) => {
+        focus.current = true
+        e.target.select()
+      }}
+      onChange={(e) => set(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.target.blur()
+      }}
+      onBlur={() => {
+        focus.current = false
+        let n = seconds(v)
+        set(clock(value, true))
+        if (Number.isFinite(n) && n !== value) change(n)
+      }}
+    />
+  )
+}
+function Overlay({ title, children, close }) {
+  useEffect(() => {
+    const esc = (e) => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('keydown', esc)
+    return () => document.removeEventListener('keydown', esc)
+  }, [close])
+  return (
+    <div
+      className="veil"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close()
+      }}
+    >
+      <section role="dialog" aria-label={title} className="modal">
+        <div className="between">
+          <h2>{title}</h2>
+          <button aria-label="Cerrar" className="icon" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {children}
+      </section>
+    </div>
+  )
+}
+function Dictionary({ custom, set, close }) {
+  const [find, F] = state(''),
+    [a, A] = state(''),
+    [b, B] = state(''),
+    [error, E] = state(''),
+    [limit, L] = state(70)
+  const items = useMemo(
+    () => [
+      ...Object.entries(custom).map(([q, v]) => [v, q, 'Aprendido']),
+      ...teams.map(([n, ...t]) => [n, t.join(' · '), 'Equipo']),
+      ...roster.map((n) => [n, variants[n]?.split('|').join(' · '), 'Jugador']),
+      ...Object.entries(variants)
+        .filter(([n]) => !roster.includes(n))
+        .map(([n, v]) => [n, v.split('|').join(' · '), 'Término']),
+    ],
+    [custom],
+  )
+  const list = useMemo(() => items.filter((v) => norm(v.join(' ')).includes(norm(find))), [items, find])
+  function persist(next) {
+    set(next)
+    try {
+      localStorage.setItem(dicKey, JSON.stringify(next))
+      E('')
+    } catch {
+      E('El navegador solo conservará los cambios en esta sesión.')
+    }
+  }
+  return (
+    <Overlay title="Diccionario NFL" close={close}>
+      <p>
+        {roster.length.toLocaleString('es-MX')} nombres y {teams.length} equipos. Las correcciones se
+        aplican a todos los subtítulos y se guardan en este navegador.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!norm(a) || !norm(b)) return
+          persist({ ...custom, [a.trim()]: b.trim() })
+          F('')
+          A('')
+          B('')
+        }}
+        className="pairs"
+      >
+        <input
+          required
+          placeholder="Lo que se escuchó"
+          maxLength={65}
+          value={a}
+          onChange={(e) => A(e.target.value)}
+        />
+        <input
+          required
+          placeholder="Nombre correcto"
+          maxLength={65}
+          value={b}
+          onChange={(e) => B(e.target.value)}
+        />
+        <button className="primary">Añadir</button>
+      </form>
+      <div className="between">
+        <label className="link">
+          <FileUp />
+          Importar CSV
+          <input
+            type="file"
+            hidden
+            accept=".csv,.txt"
+            onChange={async (e) => {
+              const f = e.target.files[0]
+              if (!f) return
+              if (f.size > 200000) return E('Usa un CSV de hasta 200 KB.')
+              const rows = (await f.text())
+                .split(/\r?\n/)
+                .map((l) => l.split(/[,\t;]/).map((q) => q.trim().slice(0, 65)))
+                .filter(([x, y]) => norm(x) && norm(y))
+              if (!rows.length) return E('Usa dos columnas separadas por coma, variante y nombre.')
+              persist({ ...custom, ...Object.fromEntries(rows) })
+            }}
+          />
+        </label>
+        <button
+          className="plain"
+          disabled={!Object.keys(custom).length}
+          onClick={() =>
+            saveText(
+              'Mi-diccionario.csv',
+              Object.entries(custom)
+                .map((row) =>
+                  row.map((x) => x.replace(/[,;\r\n]/g, ' ').replace(/^[=+@-]/, "'")).join(','),
+                )
+                .join('\n'),
+            )
+          }
+        >
+          Descargar mis términos
+        </button>
+      </div>
+      {error && <p>{error}</p>}
+      <div className="find">
+        <Search />
+        <input
+          placeholder="Buscar equipo, jugador o término"
+          value={find}
+          onChange={(e) => {
+            F(e.target.value)
+            L(70)
+          }}
+        />
+      </div>
+      <div className="dictionary">
+        {list.slice(0, limit).map(([n, a, k], i) => (
+          <div key={i} className="between">
+            <div>
+              <b>{n}</b>
+              <small>{a}</small>
+            </div>
+            <small>{k}</small>
+            {k === 'Aprendido' && (
+              <button
+                title="Borrar corrección"
+                onClick={() => {
+                  let next = { ...custom }
+                  delete next[a]
+                  persist(next)
+                }}
+              >
+                <Trash2 />
+              </button>
+            )}
+          </div>
+        ))}
+        {!list.length && <p>Sin coincidencias. Puedes agregar una corrección arriba.</p>}
+        {list.length > limit && <button onClick={() => L(limit + 100)}>Ver más</button>}
+      </div>
+    </Overlay>
+  )
+}
+function Help({ close }) {
+  return (
+    <Overlay title="Cómo recortar" close={close}>
+      <h3>1. Abre tu material</h3>
+      <p>
+        Pega el enlace de un video publicado o elige tu archivo. Selecciona un perfil y escribe nombres
+        si buscas una jugada o una carta concreta.
+      </p>
+      <h3>2. Encuentra el momento</h3>
+      <p>
+        Se combinan transcripción, nombres, reacciones y cambios de volumen disponibles. En directos
+        largos puedes desactivar la detección automática, elegir los tiempos y pulsar Transcribir solo
+        el montaje en Texto.
+      </p>
+      <h3>3. Une fragmentos</h3>
+      <p>
+        Selecciona un momento y añade otros desde Texto o con Tramo desde aquí. Para saltar una parte,
+        pulsa Marcar inicio del hueco y mueve el cursor hasta donde quieres continuar. Pulsa Quitar para
+        eliminar ese intervalo. El límite de tres minutos se aplica a la suma.
+      </p>
+      <h3>4. Descarga</h3>
+      <p>
+        En Diseño puedes mover las cámaras, añadir un título o colocar imágenes. El reproductor de la
+        plataforma permite revisar tiempos. Vincula la misma grabación para crear el archivo final.
+      </p>
+      <h3>Privacidad</h3>
+      <p>
+        Los archivos se procesan en este dispositivo. Whisper descarga el modelo de voz al transcribir
+        por primera vez. Al pegar un enlace se consulta la plataforma. El editor solo guarda tus
+        términos personalizados. Si recargas, pierdes la edición. Descarga antes de salir.
+      </p>
+    </Overlay>
+  )
+}
+const demoSubs = `1
+00:00:00,000 --> 00:00:02,720
+¿A quién alinearías esta semana en fantasy?
+
+2
+00:00:03,100 --> 00:00:07,650
+Si tienes a los Vaqueros de Dallas, ojo con el partido del domingo.
+
+3
+00:00:10,000 --> 00:00:13,030
+Me preguntan por Josh Allen y por Patrick Mahomes.
+
+4
+00:00:13,410 --> 00:00:17,950
+Yo me quedo con Josh Allen por su volumen de acarreos en la zona roja.
+
+5
+00:00:20,300 --> 00:00:24,640
+Ahora sí, vamos a abrir el último sobre de cartas de la NFL.
+
+6
+00:00:26,990 --> 00:00:31,580
+¡No puede ser! ¡Nos salió una carta autografiada de los Cowboys!
+
+7
+00:00:31,960 --> 00:00:35,210
+Es el mejor sobre que hemos abierto en todo el año.`
+
+export default function Studio() {
+  const [mode, Mode] = state('pack'),
+    [lang, Lang] = state('es'),
+    [focus, Focus] = state(''),
+    [target, Target] = state(45),
+    [link, Link] = state(''),
+    [picked, Pick] = state(null)
+  const [session, Session] = state(null),
+    [busy, Busy] = state(''),
+    [warning, Warn] = state(''),
+    [modal, Modal] = state(''),
+    [custom, Custom] = state({}),
+    [auto, Auto] = state(true),
+    [drag, Drag] = state(false)
+  const active = useRef(null),
+    choose = useRef(null),
+    prefill = useRef(null)
+  useEffect(() => {
+    try {
+      Custom(JSON.parse(localStorage.getItem(dicKey) || '{}'))
+    } catch {}
+    const p = new URLSearchParams(location.hash.slice(1))
+    if (p.get('yt') || p.get('tw')) {
+      let url = p.has('yt')
+        ? 'https://www.youtube.com/watch?v=' + p.get('yt')
+        : 'https://www.twitch.tv/videos/' + p.get('tw')
+      let parts = (p.get('cuts') || '')
+        .split(',')
+        .map((x) => x.split('-').map(Number))
+        .filter(([a, b]) => a >= 0 && b - a >= 0.1 && b < 86400)
+        .map(([a, b]) => ({ a, b }))
+      if (fromLink(url) && parts.length && parts.length <= 60 && total(parts) <= 180) {
+        Link(url)
+        prefill.current = {
+          url,
+          parts,
+          duration: clamp(Number(p.get('dur')) || 0, 0, 86400),
+          title: (p.get('title') || '').slice(0, 90),
+        }
+        if (Object.hasOwn(profiles, p.get('mode'))) Mode(p.get('mode'))
+        history.replaceState(null, '', location.pathname)
+      }
+    }
+    return () => active.current?.abort()
+  }, [])
+  async function begin(example = false) {
+    if (busy) return
+    const source = fromLink(link),
+      recipe = !example && source && prefill.current?.url === source.url ? prefill.current : null
+    if (!example && !picked && !source) {
+      Warn('Pega un enlace HTTPS de YouTube o Twitch a un video publicado, o elige tu grabación.')
+      return
+    }
+    Warn('')
+    const control = (active.current = new AbortController()),
+      signal = control.signal
+    try {
+      Busy('Abriendo video…')
+      const file = example
+        ? new File([await (await fetch('/ejemplo.mp4', { signal })).blob()], 'Ejemplo.mp4', {
+            type: 'video/mp4',
+          })
+        : picked
+      let meta,
+        label,
+        words = [],
+        src = file && !recipe ? null : source
+      if (file) {
+        meta = await fileMeta(file)
+        if (recipe && Math.max(...recipe.parts.map((s) => s.b)) > meta.duration + 0.02)
+          throw Error('El archivo es más corto que los tramos elegidos.')
+        label = example ? 'Ejemplo · Fantasy y pack opening' : file.name
+        if (example) words = parseSubs(demoSubs)
+      } else {
+        Busy('Buscando subtítulos…')
+        const info = await fetch('/engine/source', {
+          method: 'POST',
+          body: JSON.stringify({ type: src.type, id: src.id, lang }),
+          signal,
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+        })
+          .then((r) => r.json())
+          .catch(() => ({}))
+        meta = {
+          duration: Math.max(
+            info.duration || recipe?.duration || 0,
+            ...(recipe?.parts.map((v) => v.b) || [0]),
+          ),
+          width: 1920,
+          height: 1080,
+        }
+        label = info.title || src.type
+        if (auto) words = info.words || []
+      }
+      if (signal.aborted) return
+      Session({ meta, label, file, src, words, recipe, mode, lang, focus, target, auto, example })
+      window.scrollTo(0, 0)
+    } catch (e) {
+      if (!signal.aborted) Warn(e.message)
+    } finally {
+      if (active.current === control) Busy('')
+    }
+  }
+  function end() {
+    active.current?.abort()
+    Session(null)
+    Pick(null)
+    Link('')
+    Warn('')
+    Modal('')
+    prefill.current = null
+  }
+  const fileHandler = (f) => {
+    if (f) {
+      Pick(f)
+      if (prefill.current?.url !== link) Link('')
+      Warn('')
+    }
+  }
+  const close = () => Modal('')
+  return (
+    <>
+      <nav>
+        <div className="navbody">
+          <div className="brand">
+            <Flag />
+            <b>
+              CLIP<span>SESE</span>
+            </b>
+            <i /> <em>STUDIO</em>
+          </div>
+          <div className="actions">
+            <button className="plain" onClick={() => Modal('dic')}>
+              <BookOpen />
+              Diccionario NFL
+            </button>
+            <button className="plain help" aria-label="Ayuda" onClick={() => Modal('help')}>
+              <HelpCircle />
+              <span>Ayuda</span>
+            </button>
+            {session && (
+              <button onClick={() => Modal('end')} className="smallBtn">
+                <X />
+                Cerrar
+              </button>
+            )}
+          </div>
+        </div>
+      </nav>
+      {!session ? (
+        <main
+          className={'home' + (drag ? ' drag' : '')}
+          onDragOver={(e) => {
+            e.preventDefault()
+            Drag(true)
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) Drag(false)
+          }}
+          onDrop={(e) => {
+            e.preventDefault()
+            Drag(false)
+            fileHandler(e.dataTransfer.files[0])
+          }}
+        >
+          <div className="hero">
+            <div className="art" />
+            <div className="glow" />
+            <div className="heroInner">
+              <div className="kicker">
+                <span className="slashes" /> ESTUDIO DE CLIPS
+              </div>
+              <h1>
+                Del directo <span>al clip.</span>
+              </h1>
+              <p>Encuentra los mejores momentos de tu stream o podcast.</p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  begin()
+                }}
+              >
+                <div className="sourcebox">
+                  {picked ? (
+                    <>
+                      <FileVideo />
+                      <b>{picked.name}</b>
+                      <button type="button" className="icon" title="Quitar" onClick={() => Pick(null)}>
+                        <X />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="platforms">
+                        <Platform />
+                        <Platform twitch />
+                      </div>
+                      <input
+                        aria-label="Enlace del video"
+                        type="text"
+                        inputMode="url"
+                        autoComplete="off"
+                        placeholder="Pega un enlace de YouTube o Twitch"
+                        value={link}
+                        onChange={(e) => {
+                          Link(e.target.value)
+                          Warn('')
+                        }}
+                      />
+                    </>
+                  )}
+                  <button className="primary analyze" disabled={!!busy}>
+                    {busy ? <LoaderCircle className="spin" /> : <Sparkles />}
+                    {busy ? 'Abriendo…' : auto ? 'Analizar' : 'Abrir video'}
+                  </button>
+                </div>
+                {prefill.current?.url === link && (
+                  <p className="note">
+                    <Check />
+                    Montaje listo con {prefill.current.parts.length}{' '}
+                    {prefill.current.parts.length === 1 ? 'tramo' : 'tramos'}. Pulsa{' '}
+                    {auto ? 'Analizar' : 'Abrir video'} para abrirlo.
+                  </p>
+                )}
+                <div className="sourcealt">
+                  <button className="plain link" type="button" onClick={() => choose.current.click()}>
+                    <Upload />
+                    {picked ? 'Cambiar archivo' : 'Subir archivo'}
+                  </button>
+                  <input
+                    ref={choose}
+                    type="file"
+                    accept="video/*,.mkv,.m4v"
+                    hidden
+                    onChange={(e) => {
+                      fileHandler(e.target.files[0])
+                      e.target.value = ''
+                    }}
+                  />
+                  {busy && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        active.current?.abort()
+                        Busy('')
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </div>
+          {warning && (
+            <div className="notice amber" role="alert">
+              {warning}
+            </div>
+          )}
+          <div className="sectionhead">
+            <h2>Tipo de contenido</h2>
+            <small>Elige cómo detectar y encuadrar los momentos</small>
+          </div>
+          <div className="profiles">
+            {Object.entries(profiles).map(([k, m]) => (
+              <button
+                key={k}
+                className={'profile ' + (mode === k ? 'on' : '')}
+                aria-pressed={mode === k}
+                onClick={() => Mode(k)}
+              >
+                <span className="bigicon">
+                  <ProfileIcon kind={k} />
+                </span>
+                <div>
+                  <b>{m.name}</b>
+                  <small>{m.desc}</small>
+                </div>
+                <i className="circle">{mode === k && <Check size={12} strokeWidth={3.4} />}</i>
+              </button>
+            ))}
+          </div>
+          <div className="settings">
+            <label>
+              <span>Idioma principal</span>
+              <select value={lang} onChange={(e) => Lang(e.target.value)}>
+                <option value="es">Español (México)</option>
+                <option value="en">English</option>
+                <option value="auto">Automático</option>
+              </select>
+            </label>
+            <label>
+              <span>Duración objetivo</span>
+              <select value={target} onChange={(e) => Target(+e.target.value)}>
+                {[15, 30, 45, 60, 90, 120, 180].map((t) => (
+                  <option value={t} key={t}>
+                    {t >= 120 ? t / 60 + ' minutos' : t + ' segundos'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>
+                Palabras clave <small>Opcional</small>
+              </span>
+              <input
+                value={focus}
+                maxLength={180}
+                onChange={(e) => Focus(e.target.value)}
+                placeholder="Ej. Cowboys, JSN, parche, rookie card…"
+              />
+            </label>
+          </div>
+          <div className="between bottom">
+            <label className="check">
+              <input type="checkbox" checked={auto} onChange={(e) => Auto(e.target.checked)} />
+              Detectar momentos automáticamente
+            </label>
+            <small>
+              <ShieldCheck /> Sesión privada
+            </small>
+          </div>
+          <p className="explain">
+            Los enlaces abren el reproductor y buscan subtítulos disponibles. Para analizar audio de
+            Twitch o descargar el montaje, vincula la grabación original. Tus archivos se procesan en
+            este dispositivo.
+          </p>
+        </main>
+      ) : (
+        <Editor {...{ session, custom }} dictOpen={() => Modal('dic')} />
+      )}
+      {modal === 'dic' && <Dictionary custom={custom} set={Custom} close={close} />}
+      {modal === 'help' && <Help close={close} />}
+      {modal === 'end' && (
+        <Overlay title="Cerrar sesión" close={close}>
+          <p>
+            Se perderán los cortes, la transcripción y las imágenes de esta sesión. Tus descargas y el
+            diccionario se conservarán.
+          </p>
+          <div className="actions">
+            <button onClick={close}>Volver</button>
+            <button className="primary" onClick={end}>
+              Cerrar sesión
+            </button>
+          </div>
+        </Overlay>
+      )}
+    </>
+  )
+}
+
+function Wave({ dur, env, spans, pos, seek, gaps }) {
+  const c = useRef(null),
+    [zoom, Z] = state(0)
+  const view = zoom ? Math.min(dur, zoom) : dur
+  const lo = clamp(pos - view / 2, 0, dur - view)
+  useEffect(() => {
+    let ctx = c.current.getContext('2d'),
+      w = 1400,
+      h = 106
+    ctx.clearRect(0, 0, w, h)
+    const xpos = (t) => ((t - lo) / view) * w
+    ctx.fillStyle = '#202329'
+    ctx.fillRect(0, 0, w, h)
+    for (let g of gaps) {
+      ctx.fillStyle = '#101216'
+      ctx.fillRect(xpos(g.a), 0, xpos(g.b) - xpos(g.a), h)
+    }
+    for (let s of spans) {
+      ctx.fillStyle = '#bffa4922'
+      ctx.fillRect(xpos(s.a), 0, xpos(s.b) - xpos(s.a), h)
+    }
+    for (let i = 0; i < w; i += 6) {
+      const t = lo + (i / w) * view,
+        idx = Math.floor(t * 4)
+      let y = 0
+      if (env.length) {
+        for (let j = idx; j <= idx + Math.floor((24 * view) / w); j++) y = Math.max(y, env[j] || 0)
+      } else y = i % 60 === 0 ? 27 : 9
+      ctx.fillStyle = spans.some((s) => t >= s.a && t < s.b) ? '#caff49' : '#687282'
+      ctx.fillRect(i, (100 - y) / 2, 3, Math.max(3, y))
+    }
+    ctx.fillStyle = 'white'
+    ctx.fillRect(clamp(xpos(pos), 0, w - 4), 0, 4, h)
+  }, [pos, env, spans, view, lo, gaps])
+  const pointer = (e) => {
+    let r = e.currentTarget.getBoundingClientRect()
+    seek(clamp(lo + ((e.clientX - r.left) / r.width) * view, 0, dur))
+  }
+  return (
+    <div className="wave">
+      <div className="between">
+        <small>
+          {env.length ? 'Nivel de audio' : 'Línea del original'} · {clock(lo)} – {clock(lo + view)}
+        </small>
+        <div className="chips">
+          {[
+            [0, 'Todo'],
+            [300, '5 min'],
+            [60, '1 min'],
+            [15, '15 s'],
+          ]
+            .filter(([n]) => n < dur)
+            .map(([n, t]) => (
+              <button className={zoom === n ? 'active' : ''} key={n} onClick={() => Z(n)}>
+                {t}
+              </button>
+            ))}
+        </div>
+      </div>
+      <canvas
+        aria-label="Pulsa para moverte por la grabación"
+        ref={c}
+        width="1400"
+        height="106"
+        onPointerDown={pointer}
+      />
+    </div>
+  )
+}
+function Slide({ label, value, change, min = 0, max = 1, step = 0.01 }) {
+  return (
+    <label className="slide">
+      <span>{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => change(+e.target.value)}
+      />
+      <small>{round(value)}</small>
+    </label>
+  )
+}
+function Chips({ options, value, change }) {
+  return (
+    <div className="chips">
+      {options.map(([k, label]) => (
+        <button key={k} onClick={() => change(k)} className={k === value ? 'active' : ''}>
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
+function Editor({ session, custom, dictOpen }) {
+  const { src, example, mode, focus, target, recipe, lang } = session
+  const [file, File] = state(session.file),
+    [meta, Meta] = state(session.meta),
+    [label, Label] = state(session.label)
+  const dur = meta.duration
+  const [raw, Raw] = state(session.words),
+    [energy, Energy] = state([]),
+    [coverage, Coverage] = state(session.words.length ? null : []),
+    [stage, Stage] = state('')
+  const external = useRef(null),
+    blockTick = useRef(0),
+    [connected, Connected] = state(false),
+    [failed, Failure] = state(false)
+  const presetCuts = recipe?.parts
+  const [spans, Spans] = state(presetCuts?.length ? presetCuts : [{ a: 0, b: Math.min(target, dur) }]),
+    [history, History] = state([]),
+    [index, Index] = state(0),
+    [pos, Pos] = state(presetCuts?.[0]?.a || 0)
+  const [layout, Layout] = state(example ? 'fit' : profiles[mode].layout),
+    [zones, Zones] = state(presets[layout]),
+    [zone, Zone] = state(0),
+    [aspect, Aspect] = state(example ? '16:9' : '9:16'),
+    [quality, Q] = state(720)
+  const [tab, Tab] = state('ideas'),
+    [find, Find] = state(''),
+    [limit, Limit] = state(45),
+    [original, Original] = state(false),
+    [title, Title] = state(recipe?.title || ''),
+    [style, Style] = state('broadcast'),
+    [titleA, TA] = state(0),
+    [titleDur, TD] = state(4),
+    [titleY, TY] = state(0.14),
+    [imgs, Imgs] = state([]),
+    [selected, Sel] = state(0),
+    [cap, Cap] = state('pop'),
+    [capY, CY] = state(0.75)
+  const [err, Err] = state(''),
+    [edits, Edits] = state({}),
+    [making, Making] = state(''),
+    [progress, P] = state(0),
+    [result, Result] = state(null),
+    [playing, Playing] = state(false),
+    [waiting, Waiting] = state(false),
+    [embedStart, ES] = state(Math.floor(pos)),
+    [modal, Modal] = state(''),
+    [mark, Mark] = state(null),
+    [queryT, QueryT] = state(''),
+    [selection, Selection] = state(null),
+    [copied, Copied] = state(false)
+  const video = useRef(null),
+    screen = useRef(null),
+    attachInput = useRef(null),
+    proc = useRef(null),
+    run = useRef(false),
+    last = useRef(null),
+    timer = useRef(0),
+    scrub = useRef(null),
+    chosen = useRef(false),
+    asr = useRef(null),
+    clip = useRef(false),
+    onFrame = useRef(null)
+  const length = total(spans)
+  const active = spans[index] || { a: 0, b: 0 }
+  const clipTime = clipClock(spans, index, pos)
+  const dictionary = useMemo(() => glossary(custom), [custom])
+  const fixed = useMemo(() => correct(raw, dictionary), [raw, dictionary])
+  const words = useMemo(
+    () =>
+      fixed
+        .map((w) => (Object.hasOwn(edits, w[0]) ? [w[0], w[1], edits[w[0]], 1, w[4], w[5], w[6]] : w))
+        .filter((w) => w[2]),
+    [fixed, edits],
+  )
+  const { lines, clips } = useMemo(
+    () => highlight(words, energy, mode, dur, focus, target),
+    [words, energy, mode, dur, focus, target],
+  )
+  const found = useMemo(() => matchLines(lines, find, dictionary), [find, lines, dictionary])
+  const cues = useMemo(() => makeCues(spans, words), [spans, words])
+  const gaps = useMemo(() => pauses(words, energy, dur, 0.95, coverage), [words, energy, dur, coverage])
+  const titleCanvas = useMemo(
+    () => (title ? titleImage(title, style, aspect, quality) : null),
+    [title, style, aspect, quality],
+  )
+  const edit = useMemo(
+    () => ({
+      spans,
+      layout,
+      zones,
+      aspect,
+      quality,
+      captions: cap,
+      capY,
+      cues,
+      images: [
+        ...imgs,
+        ...(titleCanvas
+          ? [{ img: titleCanvas, a: titleA, b: round(titleA + titleDur), x: 0.5, y: titleY, w: 0.88 }]
+          : []),
+      ],
+    }),
+    [
+      spans,
+      layout,
+      zones,
+      aspect,
+      quality,
+      cap,
+      capY,
+      cues,
+      imgs,
+      titleCanvas,
+      titleA,
+      titleDur,
+      titleY,
+    ],
+  )
+  const cutOpen =
+    src &&
+    src.url +
+      (src.type === 'YouTube'
+        ? '&t=' + Math.floor(pos) + 's'
+        : '?t=' +
+          Math.floor(pos / 3600) +
+          'h' +
+          Math.floor((pos / 60) % 60) +
+          'm' +
+          Math.floor(pos % 60) +
+          's')
+  const recipeLink =
+    src &&
+    typeof location !== 'undefined' &&
+    location.origin +
+      location.pathname +
+      '#' +
+      new URLSearchParams({
+        [src.type === 'YouTube' ? 'yt' : 'tw']: src.id,
+        dur: String(dur),
+        cuts: spans.map((s) => s.a + '-' + s.b).join(','),
+        mode,
+        title,
+      }).toString()
+  function error(x) {
+    Err(x)
+    clearTimeout(timer.current)
+    if (x) timer.current = setTimeout(() => Err(''), 11000)
+  }
+  function pause() {
+    run.current = false
+    video.current?.pause()
+    external.current?.pause()
+    Playing(false)
+  }
+  function paint(t = pos) {
+    const v = video.current,
+      c = screen.current
+    if (!c || !v || v.readyState < 2) return
+    const ctx = c.getContext('2d', { alpha: false })
+    if (original) ctx.drawImage(v, 0, 0, c.width, c.height)
+    else draw(ctx, v, edit, clipClock(spans, index, t))
+  }
+  function go(t, play = false, i = index, montage = false) {
+    t = round(clamp(t, 0, dur))
+    Index(i)
+    Pos(t)
+    clip.current = montage
+    run.current = play
+    if (!file) {
+      clearTimeout(scrub.current)
+      blockTick.current = Date.now() + 620
+      if (external.current) {
+        if (!play) {
+          external.current.pause()
+          Playing(false)
+        }
+        external.current.seek(t)
+        if (play) {
+          external.current.play()
+          Playing(true)
+        }
+      } else scrub.current = setTimeout(() => ES(t), 350)
+      return
+    }
+    const v = video.current
+    if (!v) return
+    if (!play) {
+      v.pause()
+      Playing(false)
+    }
+    if (v.readyState > 0) v.currentTime = Math.min(t, Math.max(0, v.duration - 0.001))
+    if (play)
+      v.play()
+        .then(() => Playing(true))
+        .catch((e) => {
+          if (e.name !== 'AbortError') {
+            pause()
+            error('Pulsa reproducir otra vez para iniciar el video.')
+          }
+        })
+  }
+  function next() {
+    if (index + 1 < spans.length) go(spans[index + 1].a, true, index + 1, true)
+    else {
+      pause()
+      go(spans.at(-1).b, false, spans.length - 1, true)
+    }
+  }
+  function onPlatform({ pos: t, duration, playing: on, title: trackTitle }) {
+    if (!connected) Connected(true)
+    if (!dur && duration > 0.1 && Number.isFinite(duration)) {
+      Meta({ ...meta, duration })
+      Spans([{ a: 0, b: Math.min(duration, target) }])
+    }
+    if (trackTitle && trackTitle !== label) Label(trackTitle)
+    if (Date.now() < blockTick.current || !isFinite(t) || t < 0) return
+    if (on) {
+      if (run.current && clip.current && t >= active.b - 0.07) {
+        next()
+        return
+      }
+      if (!run.current) {
+        run.current = true
+        clip.current = false
+      }
+      if (!playing) Playing(true)
+      Pos(round(t))
+    } else if (playing) Playing(false)
+  }
+  useEffect(() => {
+    if (!file) return
+    const v = video.current,
+      url = URL.createObjectURL(file)
+    v.src = url
+    v.load()
+    Waiting(true)
+    return () => {
+      v.pause()
+      v.removeAttribute('src')
+      v.load()
+      URL.revokeObjectURL(url)
+    }
+  }, [file])
+  onFrame.current = () => {
+    const v = video.current
+    if (!v || v.readyState < 2 || v.seeking || v.paused) return
+    if (clip.current && v.currentTime >= active.b - 0.018 && run.current) {
+      next()
+      return
+    }
+    paint(v.currentTime)
+    if (Math.abs(v.currentTime - pos) > 0.06) Pos(v.currentTime)
+  }
+  useEffect(() => {
+    if (!playing || !file) return
+    let anim
+    const tick = () => {
+      onFrame.current()
+      anim = requestAnimationFrame(tick)
+    }
+    anim = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(anim)
+  }, [playing, file])
+  useEffect(() => {
+    paint()
+  }, [pos, edit, original, file, index])
+  function stopASR() {
+    asr.current?.abort()
+    Stage('')
+  }
+  async function analyze(f, duration, parts, onlyWave = false) {
+    asr.current?.abort()
+    const control = (asr.current = new AbortController()),
+      signal = control.signal,
+      ranges = parts ? union(parts) : [{ a: 0, b: duration }]
+    let done = 0
+    Stage('Leyendo el audio')
+    try {
+      await analyzeFile(
+        f,
+        duration,
+        lang,
+        signal,
+        (x) => {
+          if (signal.aborted) return
+          if (x.stage) {
+            Stage(x.stage)
+            return
+          }
+          done += x.b - x.a
+          Stage(
+            (onlyWave ? 'Leyendo audio' : parts ? 'Transcribiendo solo el montaje' : 'Transcribiendo') +
+              ' · ' +
+              clock(done) +
+              ' / ' +
+              clock(total(ranges)),
+          )
+          Energy((old) => {
+            const next = [...old]
+            x.energy.forEach((v, i) => (next[x.energyAt + i] = v))
+            return next
+          })
+          Coverage((old) => (old === null ? null : union([...old, { a: x.a, b: x.b }])))
+          if (!onlyWave && x.words?.length) {
+            Raw((old) =>
+              [...old.filter(([a, b]) => (a + b) / 2 < x.a || (a + b) / 2 >= x.b), ...x.words].sort(
+                (a, b) => a[0] - b[0],
+              ),
+            )
+            Edits((old) =>
+              Object.fromEntries(Object.entries(old).filter(([t]) => +t < x.a || +t >= x.b)),
+            )
+          }
+        },
+        onlyWave,
+        ranges,
+      )
+    } catch (e) {
+      if (!signal.aborted) error(e.message)
+    } finally {
+      if (asr.current === control) Stage('')
+    }
+  }
+  useEffect(() => {
+    if (session.file) analyze(session.file, dur, recipe?.parts, example || !session.auto)
+    return () => {
+      clearTimeout(timer.current)
+      clearTimeout(scrub.current)
+      proc.current?.abort()
+      asr.current?.abort()
+      if (last.current) URL.revokeObjectURL(last.current)
+    }
+  }, [])
+  function setCuts(parts, i = 0, t = parts[i]?.a) {
+    if (
+      !parts.length ||
+      parts.some((s) => s.a < 0 || s.b > dur + 0.01 || s.b - s.a < 0.099 || !Number.isFinite(s.a + s.b))
+    )
+      return error(
+        'Ajusta los tiempos. Cada tramo requiere al menos una décima de segundo dentro del original.',
+      )
+    if (total(parts) > 180 || parts.length > 60)
+      return error(
+        'El montaje admite hasta 3 minutos en 60 tramos. Acorta alguno antes de añadir otro.',
+      )
+    chosen.current = true
+    pause()
+    History((h) => [...h.slice(-39), { spans, index }])
+    Spans(parts)
+    go(t, false, i)
+    Mark(null)
+    error('')
+  }
+  function change(values, i = index) {
+    const x = { ...spans[i], ...values }
+    setCuts(
+      spans.map((s, k) => (i === k ? x : s)),
+      i,
+      values.b != null && values.a == null ? Math.max(x.a, x.b - 0.08) : x.a,
+    )
+  }
+  function add(a = pos, b = pos + Math.min(15, 180 - length)) {
+    setCuts([...spans, { a: round(Math.max(0, a)), b: round(Math.min(dur, b)) }], spans.length)
+  }
+  function reorder(i, j) {
+    let x = [...spans]
+    ;[x[j], x[i]] = [x[i], x[j]]
+    setCuts(x, j)
+  }
+  function undo() {
+    const prior = history.at(-1)
+    if (!prior) return
+    pause()
+    Spans(prior.spans)
+    History(history.slice(0, -1))
+    go(prior.spans[prior.index].a, false, prior.index)
+  }
+  function split() {
+    if (pos <= active.a + 0.099 || pos >= active.b - 0.099)
+      return error('Coloca el cursor dentro del tramo seleccionado para dividirlo.')
+    setCuts(
+      [
+        ...spans.slice(0, index),
+        { a: active.a, b: round(pos) },
+        { a: round(pos), b: active.b },
+        ...spans.slice(index + 1),
+      ],
+      index + 1,
+    )
+  }
+  function playClip() {
+    Original(false)
+    go(spans[0].a, true, 0, true)
+  }
+  function toggle() {
+    if (playing) pause()
+    else go(pos >= dur - 0.02 ? 0 : pos, true, index, clip.current && pos < active.b)
+  }
+  function adjust(key, val) {
+    Zones((old) => old.map((z, k) => (k === zone ? { ...z, [key]: val } : z)))
+  }
+  function chooseLayout(l) {
+    Zone(0)
+    Layout(l)
+    Zones(presets[l])
+    Original(false)
+  }
+  async function addImage(e) {
+    const f = e.target.files[0]
+    e.target.value = ''
+    if (!f) return
+    if (imgs.length >= 9) return error('Admite hasta nueve imágenes y un título.')
+    try {
+      const pic = await createImageBitmap(f)
+      const scale = Math.min(1, 1600 / Math.max(pic.width, pic.height))
+      let c = document.createElement('canvas')
+      c.width = pic.width * scale
+      c.height = pic.height * scale
+      c.getContext('2d').drawImage(pic, 0, 0, c.width, c.height)
+      pic.close()
+      const at = round(Math.max(0, Math.min(clipTime, length - 0.2)))
+      Sel(imgs.length)
+      Imgs([...imgs, { a: at, b: round(Math.min(length, at + 3)), img: c, x: 0.5, y: 0.5, w: 0.4 }])
+      Original(false)
+    } catch {
+      error('No se pudo leer la imagen. Usa JPG, PNG o WebP.')
+    }
+  }
+  function changeImg(k, v) {
+    Imgs((xs) => xs.map((x, i) => (selected === i ? { ...x, [k]: v } : x)))
+  }
+  const sel = imgs[selected]
+  async function addFile(e) {
+    const f = e.target.files[0]
+    e.target.value = ''
+    if (!f) return
+    try {
+      const m = await fileMeta(f)
+      if (Math.max(...spans.map((s) => s.b)) > m.duration + 0.02 && dur)
+        throw Error('El archivo es más corto que los tramos elegidos. Selecciona la misma grabación.')
+      if (
+        dur &&
+        Math.abs(m.duration - dur) > 3 &&
+        !window.confirm(
+          'La duración difiere de la fuente. Los cortes podrían estar desplazados. ¿Usar este archivo?',
+        )
+      )
+        return
+      pause()
+      if (!dur) Spans([{ a: 0, b: Math.min(m.duration, target) }])
+      File(f)
+      Meta(m)
+      Label(f.name)
+      Modal('')
+      analyze(
+        f,
+        m.duration,
+        dur && (recipe || chosen.current || pos > 0) ? spans : null,
+        !!words.length || !session.auto,
+      )
+    } catch (ex) {
+      error(ex.message)
+    }
+  }
+  async function subtitles(e) {
+    const f = e.target.files[0]
+    e.target.value = ''
+    if (!f) return
+    if (f.size > 10000000) return error('El archivo de texto excede 10 MB.')
+    const list = parseSubs(await f.text())
+    if (!list.length) return error('No encontré tiempos válidos. Usa un archivo SRT o VTT.')
+    if (!dur) {
+      Meta({ ...meta, duration: list.at(-1)[1] })
+      Spans([{ a: 0, b: Math.min(target, list.at(-1)[1]) }])
+    }
+    stopASR()
+    Raw(list)
+    Edits({})
+    Coverage(null)
+    error('')
+  }
+  function saveWord(l, q) {
+    const entries = l.words.map((w, i) => [w[0], i ? '' : q.trim()])
+    Edits((old) => ({ ...old, ...Object.fromEntries(entries) }))
+    Selection(null)
+  }
+  async function exportClip(fallback = false) {
+    if (!file) {
+      Modal('attach')
+      return
+    }
+    if (making) return
+    pause()
+    Modal('')
+    error('')
+    P(0)
+    const sig = (proc.current = new AbortController()).signal
+    try {
+      if (last.current) URL.revokeObjectURL(last.current)
+      let blob
+      if (!fallback) {
+        Making('Exportando en el dispositivo')
+        try {
+          blob = await encode(file, edit, sig, P)
+          await verify(blob, length)
+        } catch (e) {
+          if (sig.aborted) return
+          Modal('compat')
+          return
+        }
+      } else {
+        Making('Grabando en tiempo real · Deja la pestaña abierta')
+        blob = await record(file, edit, sig, P)
+        if (blob.type.includes('mp4')) await verify(blob, length)
+        if (!blob.size) throw Error('No se creó el archivo.')
+      }
+      if (sig.aborted) return
+      const url = (last.current = URL.createObjectURL(blob))
+      Result({ url, blob, ext: blob.type.includes('mp4') ? 'mp4' : 'webm' })
+      Modal('result')
+    } catch (e) {
+      if (!sig.aborted) error(e.message)
+    } finally {
+      Making('')
+    }
+  }
+  async function share() {
+    try {
+      let files = [new window.File([result.blob], 'ClipSese.' + result.ext, { type: result.blob.type })]
+      if (navigator.canShare?.({ files })) await navigator.share({ files })
+      else error('Usa Descargar para guardar el video en Archivos.')
+    } catch (e) {
+      if (e.name !== 'AbortError') error('Usa Descargar para guardar el clip.')
+    }
+  }
+  const someGaps = useMemo(() => {
+    const ranges = union(spans)
+    return gaps
+      .flatMap((g) => ranges.map((s) => ({ ...g, a: Math.max(s.a, g.a), b: Math.min(s.b, g.b) })))
+      .filter((g) => g.b - g.a > 0.65)
+  }, [gaps, spans])
+  const low = someGaps.filter((g) => g.silent)
+  const playSize = original ? size('16:9', 360) : size(aspect, 360)
+  if (original) {
+    playSize[0] = Math.round((480 * meta.width) / meta.height)
+    playSize[1] = 480
+  }
+  const tabNames = [
+    ['ideas', 'Momentos', Sparkles],
+    ['text', 'Texto', AlignLeft],
+    ['visual', 'Diseño', SlidersHorizontal],
+  ]
+  const picker = (
+    <label className="link">
+      <FileUp />
+      Importar SRT o VTT
+      <input type="file" accept=".vtt,.srt,.txt" hidden onChange={subtitles} />
+    </label>
+  )
+  const bind = (
+    <button className="plain link" onClick={() => attachInput.current.click()}>
+      <FileVideo />
+      Vincular original
+    </button>
+  )
+  const close = () => Modal('')
+  const maxPos = Math.max(0, length - 0.1)
+
+  return (
+    <main className="editor">
+      <input ref={attachInput} type="file" accept="video/*,.mkv" hidden onChange={addFile} />
+      <div className="edhead">
+        <div className="titlewrap">
+          <small>
+            {profiles[mode].name} &nbsp; / &nbsp; {dur ? clock(dur) : 'Duración pendiente'}
+          </small>
+          <h2 title={label}>{label}</h2>
+        </div>
+        <div className="actions">
+          <select
+            aria-label="Resolución"
+            className="compact"
+            value={quality}
+            onChange={(e) => Q(+e.target.value)}
+          >
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+          </select>
+          <button className="primary" onClick={() => exportClip()} disabled={!!making || !dur}>
+            <Download />
+            Exportar
+          </button>
+        </div>
+      </div>
+      {err && (
+        <div className="toast" role="alert">
+          <Info />
+          {err}
+          <button className="icon" onClick={() => Err('')}>
+            <X />
+          </button>
+        </div>
+      )}
+      {stage && (
+        <div className="notice">
+          <LoaderCircle className="spin" />
+          <span>{stage}</span>
+          <button className="plain" onClick={stopASR}>
+            Detener
+          </button>
+        </div>
+      )}
+      {!file && (
+        <div className="notice">
+          <Info />
+          <span>
+            {words.length
+              ? 'Puedes seleccionar momentos por texto.'
+              : 'Puedes marcar los tiempos en el reproductor o importar subtítulos.'}{' '}
+            Para exportar, vincula la grabación con la misma duración.
+          </span>
+          {bind}
+        </div>
+      )}
+      {!dur && (
+        <div className="notice">
+          Reproduce el original para leer su duración o indícala aquí.
+          <Time
+            label="Duración del original"
+            value={0}
+            change={(n) => {
+              if (n > 0) {
+                Meta({ ...meta, duration: n })
+                Spans([{ a: 0, b: Math.min(n, target) }])
+              }
+            }}
+          />
+        </div>
+      )}
+      <div className="desk">
+        <section className="panel mainpanel">
+          <div className="between bar">
+            {file ? (
+              <Chips
+                options={[
+                  [true, 'Original'],
+                  [false, 'Clip'],
+                ]}
+                value={original}
+                change={Original}
+              />
+            ) : (
+              <a className="plain link" href={cutOpen} target="_blank" rel="noreferrer">
+                <ExternalLink />
+                Ver en {src?.type}
+              </a>
+            )}
+            <select
+              aria-label="Formato"
+              value={aspect}
+              className="compact"
+              onChange={(e) => {
+                Aspect(e.target.value)
+                Original(false)
+              }}
+            >
+              <option value="9:16">9:16 · Vertical</option>
+              <option value="16:9">16:9 · Horizontal</option>
+              <option value="1:1">1:1 · Cuadrado</option>
+            </select>
+          </div>
+          <div className={'viewport' + (file ? '' : ' embedded')}>
+            {file ? (
+              <>
+                <video
+                  ref={video}
+                  playsInline
+                  preload="auto"
+                  className="sourcevideo"
+                  onLoadedMetadata={() => {
+                    video.current.currentTime = pos
+                  }}
+                  onWaiting={() => Waiting(true)}
+                  onCanPlay={() => {
+                    Waiting(false)
+                    paint()
+                  }}
+                  onSeeked={() => {
+                    Waiting(false)
+                    paint()
+                  }}
+                  onEnded={() => {
+                    if (clip.current && run.current) next()
+                    else pause()
+                  }}
+                  onError={() => {
+                    Waiting(false)
+                    pause()
+                    error('No se pudo reproducir el archivo.')
+                  }}
+                />
+                <canvas
+                  ref={screen}
+                  width={playSize[0]}
+                  height={playSize[1]}
+                  aria-label="Previsualización"
+                  onClick={toggle}
+                />
+                {waiting && <LoaderCircle className="spin" />}
+              </>
+            ) : (
+              <PlatformPlayer
+                key={failed ? embedStart : src.id}
+                src={src}
+                start={embedStart}
+                handle={external}
+                report={onPlatform}
+                failed={() => {
+                  Connected(false)
+                  Failure(true)
+                }}
+              />
+            )}
+          </div>
+          <div className="pad">
+            <div className="between transport">
+              <div className="actions">
+                {(file || connected) && (
+                  <button
+                    className="play"
+                    aria-label={playing ? 'Pausar' : 'Reproducir'}
+                    onClick={toggle}
+                  >
+                    {playing ? <Pause /> : <Play />}
+                  </button>
+                )}
+                <Time label="Cursor del original" value={pos} change={(n) => go(n)} />
+                <small>/ {clock(dur)}</small>
+              </div>
+              {(file || (connected && dur > 0)) && (
+                <button className="plain link" onClick={playClip}>
+                  <CirclePlay />
+                  Ver montaje
+                </button>
+              )}
+            </div>
+            {dur > 0 && (
+              <>
+                <Wave dur={dur} spans={spans} env={energy} pos={pos} gaps={gaps} seek={(n) => go(n)} />
+                <input
+                  aria-label="Buscar en el original"
+                  className="seek"
+                  type="range"
+                  min="0"
+                  max={dur}
+                  step=".05"
+                  value={pos}
+                  onChange={(e) => go(+e.target.value)}
+                />
+                <div className="tools">
+                  <button onClick={() => change({ a: round(pos) })}>Fijar inicio</button>
+                  <button onClick={split}>
+                    <Scissors />
+                    Dividir
+                  </button>
+                  <button onClick={() => change({ b: round(pos) })}>Fijar fin</button>
+                </div>
+                <div className="between subhead">
+                  <h3>
+                    Montaje{' '}
+                    <small>
+                      {spans.length} {spans.length === 1 ? 'tramo' : 'tramos'}
+                    </small>
+                  </h3>
+                  <span className="mono">
+                    {clock(length, true)} <small>/ 03:00</small>
+                  </span>
+                </div>
+                <div className="track">
+                  {spans.map((s, i) => (
+                    <button
+                      key={i}
+                      style={{ flex: s.b - s.a }}
+                      title={'Tramo ' + (i + 1)}
+                      className={i === index ? 'current' : ''}
+                      onClick={() => go(s.a, false, i)}
+                    >
+                      {i + 1}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="seek"
+                  type="range"
+                  aria-label="Recorrer el montaje"
+                  min="0"
+                  max={length}
+                  step=".05"
+                  value={clipTime}
+                  onChange={(e) => {
+                    const [i, t] = locate(spans, +e.target.value)
+                    go(t, false, i, true)
+                  }}
+                />
+                <div className="cutlist">
+                  {spans.map((s, i) => (
+                    <div key={i} className={'cutrow ' + (i === index ? 'cur' : '')}>
+                      <button className="num" onClick={() => go(s.a, false, i)}>
+                        {i + 1}
+                      </button>
+                      <Time label={'Inicio ' + (i + 1)} value={s.a} change={(a) => change({ a }, i)} />
+                      <small>–</small>
+                      <Time label={'Fin ' + (i + 1)} value={s.b} change={(b) => change({ b }, i)} />
+                      <button
+                        className="mini"
+                        disabled={!i}
+                        aria-label="Mover antes"
+                        onClick={() => reorder(i, i - 1)}
+                      >
+                        <ChevronUp />
+                      </button>
+                      <button
+                        className="mini"
+                        aria-label="Mover después"
+                        disabled={i === spans.length - 1}
+                        onClick={() => reorder(i, i + 1)}
+                      >
+                        <ChevronDown />
+                      </button>
+                      <button
+                        className="mini danger"
+                        disabled={spans.length === 1}
+                        aria-label="Quitar tramo"
+                        onClick={() =>
+                          setCuts(
+                            spans.filter((_, j) => i !== j),
+                            Math.max(0, i - 1),
+                          )
+                        }
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="between tools end">
+                  <button className="plain link" disabled={length >= 180} onClick={() => add()}>
+                    <Plus />
+                    Tramo desde aquí
+                  </button>
+                  <button className="plain" disabled={!history.length} onClick={undo}>
+                    <Undo2 />
+                    Deshacer
+                  </button>
+                </div>
+                <div className="tools">
+                  <button
+                    onClick={() =>
+                      mark == null
+                        ? Mark(round(pos))
+                        : pos > mark
+                          ? setCuts(subtract(spans, [{ a: mark, b: round(pos) }]))
+                          : error('El final debe ir después de la marca.')
+                    }
+                  >
+                    {mark == null
+                      ? 'Marcar inicio del hueco'
+                      : 'Quitar de ' + clock(mark, true) + ' a aquí'}
+                  </button>
+                  {mark != null && <button onClick={() => Mark(null)}>Cancelar</button>}
+                </div>
+                {src && (
+                  <button
+                    className="plain link"
+                    onClick={() => {
+                      Copied(false)
+                      Modal('link')
+                    }}
+                  >
+                    <Link2 />
+                    Enlace de mis cortes
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+        <section className="panel sidebar">
+          <div className="tabs">
+            {tabNames.map(([id, t, Icon]) => (
+              <button className={tab === id ? 'selected' : ''} key={id} onClick={() => Tab(id)}>
+                <Icon />
+                {t}
+              </button>
+            ))}
+          </div>
+          <div className="pad">
+            {tab === 'ideas' && (
+              <>
+                <div className="between">
+                  <h3>Momentos sugeridos</h3>
+                  <small>
+                    {clips.length} {clips.length === 1 ? 'encontrado' : 'encontrados'}
+                  </small>
+                </div>
+                {clips.length ? (
+                  <>
+                    <p className="hint">
+                      Elige un momento para reemplazar los tramos o súmalo al montaje.
+                    </p>
+                    <div className="suggestions">
+                      {clips.map((item, i) => (
+                        <article className="idea" key={i}>
+                          <div className="between">
+                            <small className="mono">
+                              {clock(item.spans[0].a)}{' '}
+                              {item.spans.length > 1 ? ' · ' + item.spans.length + ' cortes' : ''}
+                            </small>
+                            <small>{clock(total(item.spans))}</small>
+                          </div>
+                          <h4>{item.title}</h4>
+                          <p>{item.detail}</p>
+                          <div className="tags">
+                            {item.reason.map((tag) => (
+                              <span key={tag}>{tag}</span>
+                            ))}
+                          </div>
+                          <div className="tools">
+                            <button
+                              onClick={() => {
+                                setCuts(item.spans)
+                                Original(false)
+                              }}
+                            >
+                              <Scissors />
+                              Usar momento
+                            </button>
+                            <button onClick={() => setCuts([...spans, ...item.spans], spans.length)}>
+                              <Plus />
+                              Sumar
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty">
+                    <AudioLines />
+                    <h3>{stage ? 'Buscando momentos…' : 'Todavía no hay sugerencias'}</h3>
+                    <p>
+                      {stage
+                        ? 'Ya puedes editar mientras se analiza el audio.'
+                        : file
+                          ? 'Recorta manualmente en el original, usa Whisper en Texto o importa una transcripción.'
+                          : 'Carga un SRT o vincula tu grabación para encontrar nombres, frases y reacciones.'}
+                    </p>
+                    {picker}
+                    {!file && bind}
+                  </div>
+                )}
+                <div className="between subhead">
+                  <h3>Pausas</h3>
+                  <small>{someGaps.length} en el montaje</small>
+                </div>
+                {someGaps.length > 0 ? (
+                  <>
+                    <p className="hint">
+                      Un espacio sin texto puede contener una reacción. Revisa el audio antes de
+                      quitarlo.
+                    </p>
+                    {low.length > 0 && (
+                      <button className="full" onClick={() => setCuts(subtract(spans, low, 0.16))}>
+                        <Scissors />
+                        Recortar {low.length} pausas de audio bajo
+                      </button>
+                    )}
+                    <div className="gaps">
+                      {someGaps.map((g, i) => (
+                        <div className="between" key={i}>
+                          <button className="plain mono" onClick={() => go(g.a)}>
+                            {clock(g.a)} · {(g.b - g.a).toFixed(1)} s
+                          </button>
+                          <small>{g.silent ? 'Audio bajo' : 'Sin texto'}</small>
+                          <button
+                            className="mini"
+                            title="Quitar pausa"
+                            onClick={() => setCuts(subtract(spans, [g], 0.14))}
+                          >
+                            <Scissors />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="hint">
+                    Aquí aparecerán las pausas detectadas en los tramos seleccionados.
+                  </p>
+                )}
+              </>
+            )}
+            {tab === 'text' && (
+              <>
+                <div className="find">
+                  <Search />
+                  <input
+                    value={find}
+                    onChange={(e) => {
+                      Find(e.target.value)
+                      Limit(45)
+                    }}
+                    placeholder="Jugador, equipo, tema o frase…"
+                  />
+                </div>
+                <Chips
+                  options={[
+                    'Reacción',
+                    'Fantasy',
+                    'Pregunta',
+                    'Carta',
+                    'Consejo',
+                    'Debate',
+                    'Noticias',
+                  ].map((k) => [k, k])}
+                  value={find}
+                  change={(k) => Find(find === k ? '' : k)}
+                />
+                <div className="between row">
+                  {picker}
+                  <button
+                    className="plain"
+                    disabled={!cues.length}
+                    onClick={() => saveText('ClipSese.srt', srt(cues))}
+                  >
+                    <Download />
+                    SRT del clip
+                  </button>
+                </div>
+                {file && (
+                  <>
+                    <button className="full" onClick={() => analyze(file, dur, spans)}>
+                      <AudioLines />
+                      Transcribir solo el montaje · {clock(length, true)}
+                    </button>
+                    {!stage && (
+                      <button className="plain link" onClick={() => analyze(file, dur, null)}>
+                        <RefreshCw />
+                        Transcribir todo con Whisper
+                      </button>
+                    )}
+                  </>
+                )}
+                {coverage?.length > 0 && !stage && total(coverage) < dur - 0.1 && (
+                  <p className="hint">
+                    Se analizaron los tramos seleccionados. Si agregas más, vuelve a transcribir el
+                    montaje.
+                  </p>
+                )}
+                <p className="hint">
+                  {found.length} líneas. Pulsa la hora para ir al original o corrige las palabras con el
+                  lápiz.
+                </p>
+                <div className="transcript">
+                  {found.slice(0, limit).map((l, i) => (
+                    <article className={pos >= l.a && pos < l.b ? 'current' : ''} key={i + '-' + l.a}>
+                      <div className="between">
+                        <button className="plain mono" onClick={() => go(l.a)}>
+                          {clock(l.a, true)}
+                        </button>
+                        <div className="actions">
+                          <button
+                            className="mini"
+                            title="Corregir texto"
+                            onClick={() => {
+                              Selection(l)
+                              QueryT(l.text)
+                            }}
+                          >
+                            <PenLine />
+                          </button>
+                          <button
+                            className="plain"
+                            onClick={() =>
+                              setCuts([
+                                {
+                                  a: Math.max(0, round(l.a - 0.15)),
+                                  b: Math.min(dur, round(l.b + 0.18)),
+                                },
+                              ])
+                            }
+                          >
+                            Usar
+                          </button>
+                          <button
+                            className="mini"
+                            title="Añadir esta frase"
+                            onClick={() => add(l.a - 0.08, l.b + 0.12)}
+                          >
+                            <Plus />
+                          </button>
+                        </div>
+                      </div>
+                      <p>
+                        {l.words.map((w, k) => (
+                          <span title={w[6] || ''} key={k} className={w[4] ? 'entity' : ''}>
+                            {w[2]}{' '}
+                          </span>
+                        ))}
+                      </p>
+                    </article>
+                  ))}
+                  {limit < found.length && (
+                    <button className="full" onClick={() => Limit(limit + 60)}>
+                      Ver más
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {tab === 'visual' && (
+              <>
+                {!file && (
+                  <div className="notice">
+                    Vincula tu archivo para ver el diseño en la previsualización. {bind}
+                  </div>
+                )}
+                <h3>Encuadre</h3>
+                <Chips
+                  options={[
+                    ['single', 'Una cámara'],
+                    ['pack', 'Cara + cartas'],
+                    ['pod', 'Podcast'],
+                    ['fit', 'Completo'],
+                  ]}
+                  value={layout}
+                  change={chooseLayout}
+                />
+                {layout !== 'fit' && (
+                  <>
+                    {layout !== 'single' && (
+                      <Chips
+                        options={[
+                          [0, layout === 'pack' ? 'Cara' : 'Cámara 1'],
+                          [1, layout === 'pack' ? 'Cartas' : 'Cámara 2'],
+                        ]}
+                        value={zone}
+                        change={Zone}
+                      />
+                    )}
+                    {['x', 'y', 'z'].map((k, i) => (
+                      <Slide
+                        key={k}
+                        label={['Horizontal', 'Vertical', 'Zoom'][i]}
+                        min={i === 2 ? 1 : 0}
+                        max={i === 2 ? 5 : 1}
+                        value={zones[zone][k]}
+                        change={(v) => adjust(k, v)}
+                      />
+                    ))}
+                  </>
+                )}
+                <h3 className="subhead">Título</h3>
+                <input
+                  placeholder="Escribe el gancho de tu clip"
+                  maxLength={90}
+                  value={title}
+                  onChange={(e) => {
+                    Title(e.target.value)
+                    Original(false)
+                  }}
+                />
+                {title && (
+                  <>
+                    <Chips
+                      options={[
+                        ['broadcast', 'Broadcast'],
+                        ['stamp', 'Sello'],
+                        ['line', 'Subrayado'],
+                        ['glass', 'Cristal'],
+                      ]}
+                      value={style}
+                      change={Style}
+                    />
+                    <Slide label="Altura" min={0.08} max={0.92} value={titleY} change={TY} />
+                    <Slide label="Inicio (s)" max={maxPos} step={0.1} value={titleA} change={TA} />
+                    <Slide
+                      label="Duración (s)"
+                      min={0.1}
+                      max={Math.max(0.1, length - titleA)}
+                      step={0.1}
+                      value={Math.min(length - titleA, titleDur)}
+                      change={TD}
+                    />
+                  </>
+                )}
+                <h3 className="subhead">Subtítulos</h3>
+                <Chips
+                  options={[
+                    ['pop', 'Lima'],
+                    ['white', 'Blanco'],
+                    ['none', 'Sin texto'],
+                  ]}
+                  value={cap}
+                  change={Cap}
+                />
+                {!cues.length && (
+                  <p className="hint">
+                    Usa Texto para importar o transcribir el audio de estos tramos.
+                  </p>
+                )}
+                {cap !== 'none' && (
+                  <Slide label="Altura" value={capY} min={0.15} max={0.9} change={CY} />
+                )}
+                <div className="between subhead">
+                  <h3>Imágenes</h3>
+                  <label className="link">
+                    <ImagePlus />
+                    Añadir imagen
+                    <input type="file" accept="image/*" hidden onChange={addImage} />
+                  </label>
+                </div>
+                <p className="hint">
+                  El título y las imágenes usan el reloj del montaje. Estás en {clock(clipTime, true)}.
+                </p>
+                {sel && (
+                  <>
+                    <Chips
+                      options={imgs.map((_, i) => [i, 'Imagen ' + (i + 1)])}
+                      value={selected}
+                      change={Sel}
+                    />
+                    {['x', 'y', 'w'].map((k, i) => (
+                      <Slide
+                        key={k}
+                        label={['Horizontal', 'Altura', 'Tamaño'][i]}
+                        min={k === 'w' ? 0.08 : 0}
+                        value={sel[k]}
+                        change={(v) => changeImg(k, v)}
+                      />
+                    ))}
+                    <Slide
+                      label="Inicio (s)"
+                      step={0.1}
+                      max={Math.max(0, sel.b - 0.1)}
+                      value={sel.a}
+                      change={(v) => changeImg('a', v)}
+                    />
+                    <Slide
+                      label="Fin (s)"
+                      step={0.1}
+                      min={sel.a + 0.1}
+                      max={length}
+                      value={sel.b}
+                      change={(v) => changeImg('b', v)}
+                    />
+                    <button
+                      onClick={() => {
+                        Imgs(imgs.filter((_, i) => i !== selected))
+                        Sel(0)
+                      }}
+                    >
+                      <Trash2 />
+                      Quitar imagen
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      </div>
+      {selection && (
+        <Overlay title="Corregir subtítulos" close={() => Selection(null)}>
+          <textarea rows="3" value={queryT} maxLength={150} onChange={(e) => QueryT(e.target.value)} />
+          <p>Para reconocer la misma variante en otros videos, agrégala al diccionario.</p>
+          <div className="between">
+            <button
+              onClick={() => {
+                Selection(null)
+                dictOpen()
+              }}
+            >
+              Diccionario
+            </button>
+            <button className="primary" onClick={() => saveWord(selection, queryT)}>
+              Aplicar
+            </button>
+          </div>
+        </Overlay>
+      )}
+      {making && (
+        <Overlay title="Preparando clip" close={() => proc.current?.abort()}>
+          <p>{making}</p>
+          <progress value={progress} max="100" />
+          <div className="between">
+            <b>{progress} %</b>
+            <button onClick={() => proc.current?.abort()}>Cancelar</button>
+          </div>
+        </Overlay>
+      )}
+      {modal === 'link' && (
+        <Overlay title="Abrir en otro dispositivo" close={close}>
+          <p>
+            El enlace incluye el identificador del video, los tiempos, el perfil y el título. Solo
+            funciona con acceso al estudio. Las imágenes y los subtítulos editados se quedan en esta
+            pestaña.
+          </p>
+          <textarea
+            aria-label="Enlace del montaje"
+            readOnly
+            rows="4"
+            onFocus={(e) => e.target.select()}
+            value={recipeLink}
+          />
+          <button
+            className="primary"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(recipeLink)
+                Copied('Enlace copiado')
+              } catch {
+                Copied('Selecciona y copia el enlace de arriba')
+              }
+            }}
+          >
+            <Copy />
+            {copied || 'Copiar enlace'}
+          </button>
+        </Overlay>
+      )}
+      {modal === 'attach' && (
+        <Overlay title="Vincula tu grabación" close={close}>
+          <p>
+            El reproductor de {src?.type} permite revisar el original. Para crear un archivo nuevo con
+            tus cortes, el editor necesita acceso al video y al audio. Usa la misma grabación y se
+            conservarán los tiempos.
+          </p>
+          {bind}
+          <p>
+            {src?.type === 'YouTube'
+              ? 'Puedes descargar tus videos desde YouTube Studio, en Contenido.'
+              : 'Puedes buscar el archivo en el productor de video de Twitch.'}
+          </p>
+        </Overlay>
+      )}
+      {modal === 'compat' && (
+        <Overlay title="Exportación compatible" close={close}>
+          <p>
+            No se pudo codificar el MP4 rápido en este navegador. Puedes grabar el montaje en tiempo
+            real. Mantén esta pestaña visible durante {clock(length)}. Se utilizará MP4 cuando esté
+            disponible y WebM en caso contrario.
+          </p>
+          <button className="primary" onClick={() => exportClip(true)}>
+            Grabar montaje
+          </button>
+        </Overlay>
+      )}
+      {modal === 'result' && result && (
+        <Overlay title="Clip listo" close={close}>
+          <video className="result" playsInline controls src={result.url} />
+          <p>
+            {clock(length, true)} · {aspect} · {quality}p · {result.ext.toUpperCase()}
+          </p>
+          <div className="actions">
+            <a className="primary button" href={result.url} download={'ClipSese.' + result.ext}>
+              <Download />
+              Descargar {result.ext.toUpperCase()}
+            </a>
+            {!!navigator.share && (
+              <button onClick={share}>
+                <Share2 />
+                Compartir
+              </button>
+            )}
+          </div>
+          <p>Guarda tu archivo antes de cerrar la sesión.</p>
+        </Overlay>
+      )}
+    </main>
+  )
+}
