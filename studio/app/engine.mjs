@@ -57,7 +57,7 @@ const groups = {
   Reacción:
     /no (?:puede ser|lo (?:puedo|vas a) creer|mames|manches)|que (locura|perro|chingon|barbaridad|brutal)|a la (bestia|madre)|estoy (temblando|sudando)|sudar las manos|vean (esto|como)|dios mio|que pedo|me vuelvo loco|oh my god|no way|holy|wow|damn|lets go|de locos|increible|risas|gritos|what the|tremendo|uff+|buah/,
   Carta:
-    /parche|rookie card|autograf\w*|numerad\w*|paralela?|parallel|refractor|prizm|firmada|jersey|one of one|case hit|superfractor|relic|downtown|holografica|sleeve|topps|panini|flagship|patch|pack opening|hit|insert|sobres?|cartas?|short print/,
+    /parches?|rookie cards?|autograf\w*|numerad\w*|paralela?|parallel|refractor|prizm|firmad[ao]s?|firma(?: de| autografa)|jersey|one of one|case hit|superfractor|relic|downtown|holografica|sleeve|topps|panini|flagship|patch|pack opening|hits?|inserts?|sobres?(?= de cartas| de cromos| de tarjetas| de la nfl)|tarjetas? de (?:la nfl|futbol|coleccion)|(?:primer|segundo|tercer|cuarto|proximo|este|el|ultimo|otro|mejor|peor|abrir un|abro un) sobre|cartas?|cromos?|estampitas?|cards?|short print|foil|holo|holograma|refractor|blaster|sleeves?|checklist|redemption|rookie auto|one touch|manga protectora|firma del jugador|serializada|pull|memorabilia/,
   Anticipo:
     /ojo chat|se viene|la siguiente|viene una|quien es|ultima carta|ultimo sobre|a ver que|vamos a abrir|abri\w* el sobre|caja|abrimos|la que viene|no lo puedo creer|sudar las manos|ojito|last pack/,
   Fantasy:
@@ -153,7 +153,16 @@ export function correct(words, dict) {
     const t = hit.correct
       ? a + hit.name + (hit.name.endsWith('.') && b.startsWith('.') ? b.slice(1) : b)
       : raw
-    out.push([w[0], end[1], t, Math.min(...items.map((v) => v[3] ?? 1)), hit.name, hit.kind, raw])
+    out.push([
+      w[0],
+      end[1],
+      t,
+      Math.min(...items.map((v) => v[3] ?? 1)),
+      hit.name,
+      hit.kind,
+      raw,
+      items.map((v) => [v[0], v[1]]),
+    ])
     i += n - 1
   }
   return out
@@ -300,7 +309,7 @@ export function locate(spans, sec) {
   }
 }
 export function highlight(words, env, profile, duration, focus = '', target = 45) {
-  let lines = splitLines(words)
+  let lines = splitLines(words, 16, 0.78, 106)
   const emphasis = unique(
       focus
         .split(/[,;\n]/)
@@ -499,23 +508,46 @@ export function highlight(words, env, profile, duration, focus = '', target = 45
   return { lines, clips: chosen, peaks }
 }
 export function matchLines(lines, q, dict) {
-  const key = norm(q),
-    hit = dict.get(key)
-  const candidates = unique([key, norm(hit?.name)]).filter(Boolean)
-  return lines.filter((l) => {
-    if (!key) return true
-    const hay =
-      ' ' +
-      norm(
-        l.text +
-          ' ' +
-          l.names.join(' ') +
-          ' ' +
-          l.words.map((v) => v[6]).join(' ') +
-          ' ' +
-          l.tags.join(' '),
-      ) +
-      ' '
-    return candidates.some((k) => hay.includes(' ' + k + ' '))
-  })
+  const keys = unique(
+    q
+      .split(/[,;\n]/)
+      .map(norm)
+      .filter(Boolean),
+  )
+  if (!keys.length) return lines
+  const candidates = unique(keys.flatMap((k) => [k, norm(dict.get(k)?.name)]).filter(Boolean))
+  const hit = (s) =>
+    candidates.some(
+      (k) => (' ' + s + ' ').includes(' ' + k + ' ') || (k.length >= 3 && (' ' + s).includes(' ' + k)),
+    )
+  const matches = new Set()
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i],
+      current = norm(line.text)
+    const area = norm([...line.names, ...line.words.map((v) => v[6]), ...line.tags].join(' '))
+    if (
+      hit(current) ||
+      hit(area) ||
+      candidates.some(
+        (k) =>
+          (k === 'jugador' && line.words.some((w) => w[5] === 'player' || w[5] === 'custom')) ||
+          (k === 'equipo' && line.words.some((w) => w[5] === 'team')),
+      )
+    )
+      matches.add(i)
+    const next = lines[i + 1]
+    if (next && next.a - line.b < 1.3 && candidates.some((k) => k.includes(' '))) {
+      const pair = current + ' ' + norm(next.text)
+      if (
+        candidates.some((k) => {
+          const idx = (' ' + pair + ' ').indexOf(' ' + k + ' ')
+          return idx >= 0 && idx < current.length && idx + k.length > current.length
+        })
+      ) {
+        matches.add(i)
+        matches.add(i + 1)
+      }
+    }
+  }
+  return lines.filter((_, i) => matches.has(i))
 }

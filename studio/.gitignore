@@ -7,6 +7,7 @@ public/*
 !public/favicon.svg
 !public/casco.webp
 !public/speech.mjs
+!public/moments.mjs
 *.mp4
 *.srt
 *.webm

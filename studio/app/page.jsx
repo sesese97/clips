@@ -35,6 +35,8 @@ import {
   Undo2,
   Sparkles,
 } from 'lucide-react'
+import { MomentFinder, TextCutter, NoTranscript, Applied } from './finder.jsx'
+import { transcriptIndex, editRanges, applyEdits, retainEdits, captionWords } from './selection.mjs'
 import { PlatformPlayer } from './player.jsx'
 import { roster, teams, variants } from './nfl.mjs'
 import {
@@ -54,7 +56,6 @@ import {
   total,
   pauses,
   union,
-  matchLines,
   srt,
   locate,
   clipClock,
@@ -182,7 +183,7 @@ function Overlay({ title, children, close }) {
     </div>
   )
 }
-function Dictionary({ custom, set, close }) {
+function Dictionary({ custom, set, close, pick, inEditor }) {
   const [find, F] = state(''),
     [a, A] = state(''),
     [b, B] = state(''),
@@ -214,6 +215,11 @@ function Dictionary({ custom, set, close }) {
       <p>
         {roster.length.toLocaleString('es-MX')} nombres y {teams.length} equipos. Las correcciones se
         aplican a todos los subtítulos y se guardan en este navegador.
+      </p>
+      <p className="dictHint">
+        {inEditor
+          ? 'Elige un nombre para localizar sus menciones en este video.'
+          : 'Elige un nombre para añadirlo a las palabras clave de tu siguiente análisis.'}
       </p>
       <form
         onSubmit={(e) => {
@@ -295,11 +301,21 @@ function Dictionary({ custom, set, close }) {
       <div className="dictionary">
         {list.slice(0, limit).map(([n, a, k], i) => (
           <div key={i} className="between">
-            <div>
-              <b>{n}</b>
-              <small>{a}</small>
-            </div>
-            <small>{k}</small>
+            <button
+              type="button"
+              className="dictPick"
+              aria-label={(inEditor ? 'Buscar en el video · ' : 'Añadir a palabras clave · ') + n}
+              onClick={() => pick(n)}
+            >
+              <span>
+                <b>{n}</b>
+                <small>{a}</small>
+              </span>
+              <span>
+                {inEditor ? <Search /> : <Plus />}
+                {inEditor ? 'Buscar' : 'Añadir'}
+              </span>
+            </button>
             {k === 'Aprendido' && (
               <button
                 title="Borrar corrección"
@@ -328,17 +344,25 @@ function Help({ close }) {
         Pega el enlace de un video publicado o elige tu archivo. Selecciona un perfil y escribe nombres
         si buscas una jugada o una carta concreta.
       </p>
-      <h3>2. Encuentra el momento</h3>
+      <h3>2. Busca en Momentos</h3>
       <p>
-        Se combinan transcripción, nombres, reacciones y cambios de volumen disponibles. En directos
-        largos puedes desactivar la detección automática, elegir los tiempos y pulsar Transcribir solo
-        el montaje en Texto.
+        La detección rápida combina pistas de la voz, los nombres y el volumen. Pulsa Buscar con IA para
+        ordenar los fragmentos por lo que se dice. Puedes describir una escena o dejar la búsqueda
+        vacía. El análisis utiliza un modelo multilingüe local. No interpreta la imagen de las cartas.
       </p>
-      <h3>3. Une fragmentos</h3>
+      <h3>3. Corta con las palabras</h3>
       <p>
-        Selecciona un momento y añade otros desde Texto o con Tramo desde aquí. Para saltar una parte,
-        pulsa Marcar inicio del hueco y mueve el cursor hasta donde quieres continuar. Pulsa Quitar para
-        eliminar ese intervalo. El límite de tres minutos se aplica a la suma.
+        En Cortar por texto, busca el nombre del jugador, su apellido o un apodo. Los filtros cuentan
+        frases. Jugador muestra los nombres detectados en la grabación. Carta busca menciones de sobres,
+        firmas y cartas. Toca el tiempo para escuchar la frase. Si hay varias, usa las flechas para ir a
+        la siguiente. Pulsa la primera y la última palabra o elige una frase. Crear clip inicia un
+        montaje con la selección. Añadir une otro fragmento aunque venga de otro minuto. Quitar omite
+        ese intervalo y conserva el resto.
+      </p>
+      <p>
+        Puedes regresar con Deshacer y revisar con Ver clip. El límite es de tres minutos en total. Los
+        subtítulos externos son opcionales. Si el video es largo, puedes elegir tiempos y transcribir
+        solo el montaje en Más opciones.
       </p>
       <h3>4. Descarga</h3>
       <p>
@@ -348,8 +372,9 @@ function Help({ close }) {
       <h3>Privacidad</h3>
       <p>
         Los archivos se procesan en este dispositivo. Whisper descarga el modelo de voz al transcribir
-        por primera vez. Al pegar un enlace se consulta la plataforma. El editor solo guarda tus
-        términos personalizados. Si recargas, pierdes la edición. Descarga antes de salir.
+        por primera vez. Buscar con IA descarga otro modelo para comparar frases. El navegador puede
+        guardar los modelos en caché. Al pegar un enlace se consulta la plataforma. El editor solo
+        guarda tus términos personalizados. Si recargas, pierdes la edición. Descarga antes de salir.
       </p>
     </Overlay>
   )
@@ -398,7 +423,9 @@ export default function Studio() {
     [drag, Drag] = state(false)
   const active = useRef(null),
     choose = useRef(null),
-    prefill = useRef(null)
+    prefill = useRef(null),
+    dictionaryTarget = useRef(null),
+    keywordInput = useRef(null)
   useEffect(() => {
     try {
       Custom(JSON.parse(localStorage.getItem(dicKey) || '{}'))
@@ -689,6 +716,7 @@ export default function Studio() {
                 Palabras clave <small>Opcional</small>
               </span>
               <input
+                ref={keywordInput}
                 value={focus}
                 maxLength={180}
                 onChange={(e) => Focus(e.target.value)}
@@ -712,9 +740,35 @@ export default function Studio() {
           </p>
         </main>
       ) : (
-        <Editor {...{ session, custom }} dictOpen={() => Modal('dic')} />
+        <Editor {...{ session, custom, dictionaryTarget }} dictOpen={() => Modal('dic')} />
       )}
-      {modal === 'dic' && <Dictionary custom={custom} set={Custom} close={close} />}
+      {modal === 'dic' && (
+        <Dictionary
+          custom={custom}
+          set={Custom}
+          close={close}
+          inEditor={!!session}
+          pick={(name) => {
+            close()
+            if (session) dictionaryTarget.current?.({ query: name })
+            else {
+              const terms = focus
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+              if (!terms.some((t) => norm(t) === norm(name))) terms.push(name)
+              if (terms.join(', ').length <= 180) {
+                Focus(terms.join(', '))
+                Warn('')
+              } else Warn('Quita alguna palabra clave para añadir otro nombre.')
+              requestAnimationFrame(() => {
+                keywordInput.current?.scrollIntoView({ block: 'center' })
+                keywordInput.current?.focus({ preventScroll: true })
+              })
+            }
+          }}
+        />
+      )}
       {modal === 'help' && <Help close={close} />}
       {modal === 'end' && (
         <Overlay title="Cerrar sesión" close={close}>
@@ -830,7 +884,7 @@ function Chips({ options, value, change }) {
     </div>
   )
 }
-function Editor({ session, custom, dictOpen }) {
+function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   const { src, example, mode, focus, target, recipe, lang } = session
   const [file, File] = state(session.file),
     [meta, Meta] = state(session.meta),
@@ -855,8 +909,8 @@ function Editor({ session, custom, dictOpen }) {
     [aspect, Aspect] = state(example ? '16:9' : '9:16'),
     [quality, Q] = state(720)
   const [tab, Tab] = state('ideas'),
-    [find, Find] = state(''),
-    [limit, Limit] = state(45),
+    [request, Request] = state(null),
+    [cutAction, Action] = state(''),
     [original, Original] = state(false),
     [title, Title] = state(recipe?.title || ''),
     [style, Style] = state('broadcast'),
@@ -868,7 +922,7 @@ function Editor({ session, custom, dictOpen }) {
     [cap, Cap] = state('pop'),
     [capY, CY] = state(0.75)
   const [err, Err] = state(''),
-    [edits, Edits] = state({}),
+    [edits, Edits] = state([]),
     [making, Making] = state(''),
     [progress, P] = state(0),
     [result, Result] = state(null),
@@ -891,25 +945,27 @@ function Editor({ session, custom, dictOpen }) {
     chosen = useRef(false),
     asr = useRef(null),
     clip = useRef(false),
-    onFrame = useRef(null)
+    onFrame = useRef(null),
+    audition = useRef(null),
+    side = useRef(null),
+    sideBody = useRef(null),
+    monitor = useRef(null)
   const length = total(spans)
   const active = spans[index] || { a: 0, b: 0 }
   const clipTime = clipClock(spans, index, pos)
   const dictionary = useMemo(() => glossary(custom), [custom])
   const fixed = useMemo(() => correct(raw, dictionary), [raw, dictionary])
   const words = useMemo(
-    () =>
-      fixed
-        .map((w) => (Object.hasOwn(edits, w[0]) ? [w[0], w[1], edits[w[0]], 1, w[4], w[5], w[6]] : w))
-        .filter((w) => w[2]),
-    [fixed, edits],
+    () => applyEdits(fixed, edits, (items) => correct(items, dictionary)),
+    [fixed, edits, dictionary],
   )
   const { lines, clips } = useMemo(
     () => highlight(words, energy, mode, dur, focus, target),
     [words, energy, mode, dur, focus, target],
   )
-  const found = useMemo(() => matchLines(lines, find, dictionary), [find, lines, dictionary])
-  const cues = useMemo(() => makeCues(spans, words), [spans, words])
+  const lookup = useMemo(() => transcriptIndex(lines), [lines])
+  const spokenWords = useMemo(() => captionWords(words), [words])
+  const cues = useMemo(() => makeCues(spans, spokenWords), [spans, spokenWords])
   const gaps = useMemo(() => pauses(words, energy, dur, 0.95, coverage), [words, energy, dur, coverage])
   const titleCanvas = useMemo(
     () => (title ? titleImage(title, style, aspect, quality) : null),
@@ -979,6 +1035,7 @@ function Editor({ session, custom, dictOpen }) {
     if (x) timer.current = setTimeout(() => Err(''), 11000)
   }
   function pause() {
+    audition.current = null
     run.current = false
     video.current?.pause()
     external.current?.pause()
@@ -992,7 +1049,8 @@ function Editor({ session, custom, dictOpen }) {
     if (original) ctx.drawImage(v, 0, 0, c.width, c.height)
     else draw(ctx, v, edit, clipClock(spans, index, t))
   }
-  function go(t, play = false, i = index, montage = false) {
+  function go(t, play = false, i = index, montage = false, previewing = false) {
+    if (!previewing) audition.current = null
     t = round(clamp(t, 0, dur))
     Index(i)
     Pos(t)
@@ -1031,7 +1089,74 @@ function Editor({ session, custom, dictOpen }) {
           }
         })
   }
+  function showSide(tabId) {
+    Tab(tabId)
+    if (sideBody.current) sideBody.current.scrollTop = 0
+    requestAnimationFrame(() => {
+      const el = side.current
+      if (
+        el &&
+        (window.innerWidth <= 800 ||
+          el.getBoundingClientRect().top < 0 ||
+          el.getBoundingClientRect().top > window.innerHeight * 0.55)
+      )
+        el.scrollIntoView({ block: 'start' })
+    })
+  }
+  function openText(params = {}) {
+    Request({ ...params })
+    showSide('text')
+  }
+  dictionaryTarget.current = openText
+  function focusPlayer() {
+    if (!monitor.current) return
+    const rect = monitor.current.getBoundingClientRect()
+    if (rect.top < 0 || rect.bottom > window.innerHeight)
+      monitor.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+  function seekText(time) {
+    Original(true)
+    go(time)
+  }
+  function preview(parts) {
+    if (!parts.length) return
+    if (!file && !external.current) {
+      go(parts[0].a)
+      error('Marqué el inicio. Usa el reproductor de la plataforma para escuchar el original.')
+      focusPlayer()
+      return
+    }
+    Original(true)
+    audition.current = { parts, i: 0 }
+    go(parts[0].a, true, index, false, true)
+    focusPlayer()
+  }
+  function checkPreview(t, margin) {
+    const state = audition.current
+    if (!state || !run.current || t < state.parts[state.i].b - margin) return false
+    if (++state.i < state.parts.length) go(state.parts[state.i].a, true, index, false, true)
+    else {
+      pause()
+      go(state.parts.at(-1).b)
+    }
+    return true
+  }
+  function apply(parts, how) {
+    const result = editRanges(spans, parts, how, dur)
+    if (result.error) {
+      error(result.error)
+      return false
+    }
+    if (!setCuts(result.parts, result.index)) return false
+    Original(false)
+    Action(how === 'append' ? 'Tramo añadido' : how === 'remove' ? 'Corte aplicado' : 'Clip creado')
+    return true
+  }
   function next() {
+    if (audition.current) {
+      checkPreview(Infinity, 0)
+      return
+    }
     if (index + 1 < spans.length) go(spans[index + 1].a, true, index + 1, true)
     else {
       pause()
@@ -1047,6 +1172,7 @@ function Editor({ session, custom, dictOpen }) {
     if (trackTitle && trackTitle !== label) Label(trackTitle)
     if (Date.now() < blockTick.current || !isFinite(t) || t < 0) return
     if (on) {
+      if (checkPreview(t, 0.04)) return
       if (run.current && clip.current && t >= active.b - 0.07) {
         next()
         return
@@ -1076,6 +1202,7 @@ function Editor({ session, custom, dictOpen }) {
   onFrame.current = () => {
     const v = video.current
     if (!v || v.readyState < 2 || v.seeking || v.paused) return
+    if (checkPreview(v.currentTime, 0.012)) return
     if (clip.current && v.currentTime >= active.b - 0.018 && run.current) {
       next()
       return
@@ -1102,6 +1229,7 @@ function Editor({ session, custom, dictOpen }) {
   }
   async function analyze(f, duration, parts, onlyWave = false) {
     asr.current?.abort()
+    Request(null)
     const control = (asr.current = new AbortController()),
       signal = control.signal,
       ranges = parts ? union(parts) : [{ a: 0, b: duration }]
@@ -1132,16 +1260,14 @@ function Editor({ session, custom, dictOpen }) {
             x.energy.forEach((v, i) => (next[x.energyAt + i] = v))
             return next
           })
-          Coverage((old) => (old === null ? null : union([...old, { a: x.a, b: x.b }])))
+          if (!onlyWave) Coverage((old) => (old === null ? null : union([...old, { a: x.a, b: x.b }])))
           if (!onlyWave && x.words?.length) {
             Raw((old) =>
               [...old.filter(([a, b]) => (a + b) / 2 < x.a || (a + b) / 2 >= x.b), ...x.words].sort(
                 (a, b) => a[0] - b[0],
               ),
             )
-            Edits((old) =>
-              Object.fromEntries(Object.entries(old).filter(([t]) => +t < x.a || +t >= x.b)),
-            )
+            Edits((old) => retainEdits(old, x))
           }
         },
         onlyWave,
@@ -1181,7 +1307,9 @@ function Editor({ session, custom, dictOpen }) {
     Spans(parts)
     go(t, false, i)
     Mark(null)
+    Action('')
     error('')
+    return true
   }
   function change(values, i = index) {
     const x = { ...spans[i], ...values }
@@ -1204,6 +1332,7 @@ function Editor({ session, custom, dictOpen }) {
     if (!prior) return
     pause()
     Spans(prior.spans)
+    Action('Corte deshecho')
     History(history.slice(0, -1))
     go(prior.spans[prior.index].a, false, prior.index)
   }
@@ -1307,13 +1436,13 @@ function Editor({ session, custom, dictOpen }) {
     }
     stopASR()
     Raw(list)
-    Edits({})
+    Edits([])
+    Request({})
     Coverage(null)
     error('')
   }
   function saveWord(l, q) {
-    const entries = l.words.map((w, i) => [w[0], i ? '' : q.trim()])
-    Edits((old) => ({ ...old, ...Object.fromEntries(entries) }))
+    Edits((old) => [...retainEdits(old, l), { a: l.a, b: l.b, text: q.trim() }])
     Selection(null)
   }
   async function exportClip(fallback = false) {
@@ -1379,7 +1508,7 @@ function Editor({ session, custom, dictOpen }) {
   }
   const tabNames = [
     ['ideas', 'Momentos', Sparkles],
-    ['text', 'Texto', AlignLeft],
+    ['text', 'Cortar por texto', Scissors],
     ['visual', 'Diseño', SlidersHorizontal],
   ]
   const picker = (
@@ -1397,6 +1526,49 @@ function Editor({ session, custom, dictOpen }) {
   )
   const close = () => Modal('')
   const maxPos = Math.max(0, length - 0.1)
+  const voiceStage = stage.startsWith('Leyendo audio') ? '' : stage
+  const emptySpeech = (
+    <NoTranscript
+      stage={voiceStage}
+      file={file}
+      bind={bind}
+      length={length}
+      transcribe={() => analyze(file, dur, null)}
+      transcribeParts={() => analyze(file, dur, spans)}
+    />
+  )
+  const extras = (
+    <details className="moreText">
+      <summary>Más opciones de transcripción y subtítulos</summary>
+      <p className="hint">
+        Usa un SRT o VTT solo si quieres sustituir el texto actual. Los tiempos por palabra se estiman a
+        partir de cada línea importada.
+      </p>
+      <div className="between row">
+        {picker}
+        <button
+          className="plain"
+          disabled={!cues.length}
+          onClick={() => saveText('ClipSese.srt', srt(cues))}
+        >
+          <Download />
+          SRT del clip
+        </button>
+      </div>
+      {file && words.length > 0 && !stage && (
+        <>
+          <button className="full" onClick={() => analyze(file, dur, spans)}>
+            <AudioLines />
+            Transcribir solo el montaje · {clock(length, true)}
+          </button>
+          <button className="plain link" onClick={() => analyze(file, dur, null)}>
+            <RefreshCw />
+            Transcribir todo con Whisper
+          </button>
+        </>
+      )}
+    </details>
+  )
 
   return (
     <main className="editor">
@@ -1469,6 +1641,16 @@ function Editor({ session, custom, dictOpen }) {
           />
         </div>
       )}
+      <div className="mobileJump">
+        <button onClick={() => showSide('ideas')}>
+          <Sparkles />
+          Momentos · {clips.length}
+        </button>
+        <button onClick={() => openText()}>
+          <Scissors />
+          Cortar por texto
+        </button>
+      </div>
       <div className="desk">
         <section className="panel mainpanel">
           <div className="between bar">
@@ -1501,7 +1683,7 @@ function Editor({ session, custom, dictOpen }) {
               <option value="1:1">1:1 · Cuadrado</option>
             </select>
           </div>
-          <div className={'viewport' + (file ? '' : ' embedded')}>
+          <div ref={monitor} className={'viewport' + (file ? '' : ' embedded')}>
             {file ? (
               <>
                 <video
@@ -1522,7 +1704,7 @@ function Editor({ session, custom, dictOpen }) {
                     paint()
                   }}
                   onEnded={() => {
-                    if (clip.current && run.current) next()
+                    if ((clip.current || audition.current) && run.current) next()
                     else pause()
                   }}
                   onError={() => {
@@ -1717,80 +1899,64 @@ function Editor({ session, custom, dictOpen }) {
             )}
           </div>
         </section>
-        <section className="panel sidebar">
+        <section ref={side} className="panel sidebar">
           <div className="tabs">
             {tabNames.map(([id, t, Icon]) => (
-              <button className={tab === id ? 'selected' : ''} key={id} onClick={() => Tab(id)}>
+              <button
+                aria-pressed={tab === id}
+                className={tab === id ? 'selected' : ''}
+                key={id}
+                onClick={() => {
+                  if (id === 'text' && tab !== 'text') Request(null)
+                  showSide(id)
+                }}
+              >
                 <Icon />
                 {t}
               </button>
             ))}
           </div>
-          <div className="pad">
+          {tab !== 'visual' && (
+            <Applied
+              spans={spans}
+              action={cutAction}
+              canUndo={!!history.length}
+              undo={undo}
+              play={() => {
+                if (file || connected) playClip()
+                else go(spans[0].a)
+                focusPlayer()
+              }}
+            />
+          )}
+          <div ref={sideBody} className="pad">
+            <MomentFinder
+              {...{
+                lines,
+                clips,
+                lookup,
+                focus,
+                mode,
+                target,
+                stage: voiceStage,
+                openText,
+                apply,
+                preview,
+                making,
+              }}
+              duration={dur}
+              hidden={tab !== 'ideas'}
+              empty={
+                <>
+                  {emptySpeech}
+                  <button className="plain link" onClick={() => openText()}>
+                    Ir a Cortar por texto
+                  </button>
+                </>
+              }
+            />
             {tab === 'ideas' && (
               <>
-                <div className="between">
-                  <h3>Momentos sugeridos</h3>
-                  <small>
-                    {clips.length} {clips.length === 1 ? 'encontrado' : 'encontrados'}
-                  </small>
-                </div>
-                {clips.length ? (
-                  <>
-                    <p className="hint">
-                      Elige un momento para reemplazar los tramos o súmalo al montaje.
-                    </p>
-                    <div className="suggestions">
-                      {clips.map((item, i) => (
-                        <article className="idea" key={i}>
-                          <div className="between">
-                            <small className="mono">
-                              {clock(item.spans[0].a)}{' '}
-                              {item.spans.length > 1 ? ' · ' + item.spans.length + ' cortes' : ''}
-                            </small>
-                            <small>{clock(total(item.spans))}</small>
-                          </div>
-                          <h4>{item.title}</h4>
-                          <p>{item.detail}</p>
-                          <div className="tags">
-                            {item.reason.map((tag) => (
-                              <span key={tag}>{tag}</span>
-                            ))}
-                          </div>
-                          <div className="tools">
-                            <button
-                              onClick={() => {
-                                setCuts(item.spans)
-                                Original(false)
-                              }}
-                            >
-                              <Scissors />
-                              Usar momento
-                            </button>
-                            <button onClick={() => setCuts([...spans, ...item.spans], spans.length)}>
-                              <Plus />
-                              Sumar
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <div className="empty">
-                    <AudioLines />
-                    <h3>{stage ? 'Buscando momentos…' : 'Todavía no hay sugerencias'}</h3>
-                    <p>
-                      {stage
-                        ? 'Ya puedes editar mientras se analiza el audio.'
-                        : file
-                          ? 'Recorta manualmente en el original, usa Whisper en Texto o importa una transcripción.'
-                          : 'Carga un SRT o vincula tu grabación para encontrar nombres, frases y reacciones.'}
-                    </p>
-                    {picker}
-                    {!file && bind}
-                  </div>
-                )}
                 <div className="between subhead">
                   <h3>Pausas</h3>
                   <small>{someGaps.length} en el montaje</small>
@@ -1833,122 +1999,17 @@ function Editor({ session, custom, dictOpen }) {
               </>
             )}
             {tab === 'text' && (
-              <>
-                <div className="find">
-                  <Search />
-                  <input
-                    value={find}
-                    onChange={(e) => {
-                      Find(e.target.value)
-                      Limit(45)
-                    }}
-                    placeholder="Jugador, equipo, tema o frase…"
-                  />
-                </div>
-                <Chips
-                  options={[
-                    'Reacción',
-                    'Fantasy',
-                    'Pregunta',
-                    'Carta',
-                    'Consejo',
-                    'Debate',
-                    'Noticias',
-                  ].map((k) => [k, k])}
-                  value={find}
-                  change={(k) => Find(find === k ? '' : k)}
-                />
-                <div className="between row">
-                  {picker}
-                  <button
-                    className="plain"
-                    disabled={!cues.length}
-                    onClick={() => saveText('ClipSese.srt', srt(cues))}
-                  >
-                    <Download />
-                    SRT del clip
-                  </button>
-                </div>
-                {file && (
-                  <>
-                    <button className="full" onClick={() => analyze(file, dur, spans)}>
-                      <AudioLines />
-                      Transcribir solo el montaje · {clock(length, true)}
-                    </button>
-                    {!stage && (
-                      <button className="plain link" onClick={() => analyze(file, dur, null)}>
-                        <RefreshCw />
-                        Transcribir todo con Whisper
-                      </button>
-                    )}
-                  </>
-                )}
-                {coverage?.length > 0 && !stage && total(coverage) < dur - 0.1 && (
-                  <p className="hint">
-                    Se analizaron los tramos seleccionados. Si agregas más, vuelve a transcribir el
-                    montaje.
-                  </p>
-                )}
-                <p className="hint">
-                  {found.length} líneas. Pulsa la hora para ir al original o corrige las palabras con el
-                  lápiz.
-                </p>
-                <div className="transcript">
-                  {found.slice(0, limit).map((l, i) => (
-                    <article className={pos >= l.a && pos < l.b ? 'current' : ''} key={i + '-' + l.a}>
-                      <div className="between">
-                        <button className="plain mono" onClick={() => go(l.a)}>
-                          {clock(l.a, true)}
-                        </button>
-                        <div className="actions">
-                          <button
-                            className="mini"
-                            title="Corregir texto"
-                            onClick={() => {
-                              Selection(l)
-                              QueryT(l.text)
-                            }}
-                          >
-                            <PenLine />
-                          </button>
-                          <button
-                            className="plain"
-                            onClick={() =>
-                              setCuts([
-                                {
-                                  a: Math.max(0, round(l.a - 0.15)),
-                                  b: Math.min(dur, round(l.b + 0.18)),
-                                },
-                              ])
-                            }
-                          >
-                            Usar
-                          </button>
-                          <button
-                            className="mini"
-                            title="Añadir esta frase"
-                            onClick={() => add(l.a - 0.08, l.b + 0.12)}
-                          >
-                            <Plus />
-                          </button>
-                        </div>
-                      </div>
-                      <p>
-                        {l.words.map((w, k) => (
-                          <span title={w[6] || ''} key={k} className={w[4] ? 'entity' : ''}>
-                            {w[2]}{' '}
-                          </span>
-                        ))}
-                      </p>
-                    </article>
-                  ))}
-                  {limit < found.length && (
-                    <button className="full" onClick={() => Limit(limit + 60)}>
-                      Ver más
-                    </button>
-                  )}
-                </div>
-              </>
+              <TextCutter
+                {...{ lookup, dictionary, request, spans, pos, preview, apply, stage, extras }}
+                go={seekText}
+                duration={dur}
+                empty={emptySpeech}
+                editLine={(line) => {
+                  Selection(line)
+                  QueryT(line.text)
+                }}
+                partial={coverage?.length > 0 && !stage && total(coverage) < dur - 0.1}
+              />
             )}
             {tab === 'visual' && (
               <>
@@ -2038,7 +2099,7 @@ function Editor({ session, custom, dictOpen }) {
                 />
                 {!cues.length && (
                   <p className="hint">
-                    Usa Texto para importar o transcribir el audio de estos tramos.
+                    Pulsa Cortar por texto para transcribir el audio de estos tramos.
                   </p>
                 )}
                 {cap !== 'none' && (
