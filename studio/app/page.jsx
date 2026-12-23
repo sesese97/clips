@@ -37,6 +37,10 @@ import {
 } from 'lucide-react'
 import { MomentFinder, TextCutter, NoTranscript, Applied } from './finder.jsx'
 import { transcriptIndex, editRanges, applyEdits, retainEdits, captionWords } from './selection.mjs'
+import { trimAt, splitAt, isInside, currentRange, boundedCursor, seekState } from './cutting.mjs'
+import { connectTab, setTabIdentity, mergeWords } from './live.mjs'
+import { askReader, panelWords } from './linkReader.mjs'
+import { Viewfinder, SelectionBar } from './viewfinder.jsx'
 import { PlatformPlayer } from './player.jsx'
 import { roster, teams, variants } from './nfl.mjs'
 import {
@@ -66,8 +70,8 @@ const presets = {
   single: [{ x: 0.5, y: 0.5, z: 1 }],
   fit: [{ x: 0.5, y: 0.5, z: 1 }],
   pack: [
-    { x: 0.205, y: 0.26, z: 1.85 },
-    { x: 0.655, y: 0.56, z: 1.14 },
+    { x: 0.84, y: 0.46, z: 1.52 },
+    { x: 0.36, y: 0.53, z: 1.06 },
   ],
   pod: [
     { x: 0.25, y: 0.5, z: 1.16 },
@@ -344,13 +348,21 @@ function Help({ close }) {
         Pega el enlace de un video publicado o elige tu archivo. Selecciona un perfil y escribe nombres
         si buscas una jugada o una carta concreta.
       </p>
-      <h3>2. Busca en Momentos</h3>
+      <h3>2. Obtén la transcripción</h3>
+      <p>
+        Los enlaces de YouTube buscan texto al abrirse. Si la plataforma no entrega las frases, en
+        Cortar por texto pulsa Transcribir desde aquí. En Chrome de escritorio elige la misma pestaña
+        con audio y reproduce el video. El reconocimiento es local, por bloques, y procesa lo que
+        escuchas. Detén la captura al terminar. También puedes vincular la grabación en cualquier
+        dispositivo compatible. No hace falta un SRT.
+      </p>
+      <h3>3. Busca en Momentos</h3>
       <p>
         La detección rápida combina pistas de la voz, los nombres y el volumen. Pulsa Buscar con IA para
         ordenar los fragmentos por lo que se dice. Puedes describir una escena o dejar la búsqueda
         vacía. El análisis utiliza un modelo multilingüe local. No interpreta la imagen de las cartas.
       </p>
-      <h3>3. Corta con las palabras</h3>
+      <h3>4. Corta con las palabras</h3>
       <p>
         En Cortar por texto, busca el nombre del jugador, su apellido o un apodo. Los filtros cuentan
         frases. Jugador muestra los nombres detectados en la grabación. Carta busca menciones de sobres,
@@ -364,10 +376,18 @@ function Help({ close }) {
         subtítulos externos son opcionales. Si el video es largo, puedes elegir tiempos y transcribir
         solo el montaje en Más opciones.
       </p>
-      <h3>4. Descarga</h3>
+      <h3>5. Revisa tus cortes</h3>
       <p>
-        En Diseño puedes mover las cámaras, añadir un título o colocar imágenes. El reproductor de la
-        plataforma permite revisar tiempos. Vincula la misma grabación para crear el archivo final.
+        Recorre el original y pulsa Fijar inicio. Muévete al último segundo que quieres y pulsa Fijar
+        fin. Con Probar tramo escuchas esa parte. Con Ver montaje revisas todos los cortes. Dividir
+        separa el tramo y conserva las dos partes. Para eliminar la pausa entre dos tiempos usa Marcar
+        inicio del hueco y Quitar de … a aquí.
+      </p>
+      <h3>6. Diseño y descarga</h3>
+      <p>
+        Elige una cámara y arrastra su recuadro. El panel derecho muestra la composición. En un enlace
+        sin acceso al fotograma, se indica que la referencia es fija. Vincula la misma grabación para
+        ver el fotograma exacto y exportar el MP4.
       </p>
       <h3>Privacidad</h3>
       <p>
@@ -473,6 +493,8 @@ export default function Studio() {
           })
         : picked
       let meta,
+        transcriptStatus = '',
+        trackLanguage = '',
         label,
         words = [],
         src = file && !recipe ? null : source
@@ -502,10 +524,27 @@ export default function Studio() {
           height: 1080,
         }
         label = info.title || src.type
-        if (auto) words = info.words || []
+        words = Array.isArray(info.words) ? info.words : []
+        transcriptStatus = info.status || 'unavailable'
+        trackLanguage = info.language || ''
       }
       if (signal.aborted) return
-      Session({ meta, label, file, src, words, recipe, mode, lang, focus, target, auto, example })
+      Session({
+        meta,
+        label,
+        transcriptStatus,
+        trackLanguage,
+        file,
+        src,
+        words,
+        recipe,
+        mode,
+        lang,
+        focus,
+        target,
+        auto,
+        example,
+      })
       window.scrollTo(0, 0)
     } catch (e) {
       if (!signal.aborted) Warn(e.message)
@@ -727,16 +766,16 @@ export default function Studio() {
           <div className="between bottom">
             <label className="check">
               <input type="checkbox" checked={auto} onChange={(e) => Auto(e.target.checked)} />
-              Detectar momentos automáticamente
+              Transcribir automáticamente los archivos de video
             </label>
             <small>
               <ShieldCheck /> Sesión privada
             </small>
           </div>
           <p className="explain">
-            Los enlaces abren el reproductor y buscan subtítulos disponibles. Para analizar audio de
-            Twitch o descargar el montaje, vincula la grabación original. Tus archivos se procesan en
-            este dispositivo.
+            Los enlaces de YouTube buscan los subtítulos automáticamente. Si la plataforma no los
+            entrega, puedes transcribir la pestaña en Chrome de escritorio o usar tu grabación. Para
+            exportar necesitas el video. Los archivos se procesan aquí.
           </p>
         </main>
       ) : (
@@ -895,7 +934,21 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     [coverage, Coverage] = state(session.words.length ? null : []),
     [stage, Stage] = state('')
   const external = useRef(null),
-    blockTick = useRef(0),
+    pending = useRef(null),
+    tabIdentity = useRef(null),
+    liveJob = useRef(null),
+    sourceJob = useRef(null),
+    [captionsState, CaptionsState] = state(session.transcriptStatus),
+    [languageTrack, TrackLanguage] = state(session.trackLanguage),
+    [hasReader, HasReader] = state(false),
+    [reading, Reading] = state(false),
+    [readerMsg, ReaderMsg] = state(''),
+    [canCapture, CanCapture] = state(false),
+    [live, Live] = state(false),
+    [liveMessage, LiveMessage] = state(''),
+    [shared, Shared] = state(null),
+    [refreshing, Refreshing] = state(false),
+    [viewMode, ViewMode] = state('source'),
     [connected, Connected] = state(false),
     [failed, Failure] = state(false)
   const presetCuts = recipe?.parts
@@ -908,7 +961,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     [zone, Zone] = state(0),
     [aspect, Aspect] = state(example ? '16:9' : '9:16'),
     [quality, Q] = state(720)
-  const [tab, Tab] = state('ideas'),
+  const [tab, Tab] = state(src && !session.words.length && !session.file ? 'text' : 'ideas'),
     [request, Request] = state(null),
     [cutAction, Action] = state(''),
     [original, Original] = state(false),
@@ -1035,6 +1088,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     if (x) timer.current = setTimeout(() => Err(''), 11000)
   }
   function pause() {
+    pending.current = null
     audition.current = null
     run.current = false
     video.current?.pause()
@@ -1054,11 +1108,12 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     t = round(clamp(t, 0, dur))
     Index(i)
     Pos(t)
+    ViewMode(montage ? 'clip' : previewing ? 'selection' : 'source')
     clip.current = montage
     run.current = play
     if (!file) {
       clearTimeout(scrub.current)
-      blockTick.current = Date.now() + 620
+      pending.current = { time: t, play, when: Date.now() }
       if (external.current) {
         if (!play) {
           external.current.pause()
@@ -1090,6 +1145,12 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         })
   }
   function showSide(tabId) {
+    if (tabId === 'visual') {
+      Original(false)
+      if (!isInside(active, pos)) {
+        go(active.a, false, index, true)
+      }
+    }
     Tab(tabId)
     if (sideBody.current) sideBody.current.scrollTop = 0
     requestAnimationFrame(() => {
@@ -1115,8 +1176,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       monitor.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
   function seekText(time) {
-    Original(true)
-    go(time)
+    seekOriginal(time)
   }
   function preview(parts) {
     if (!parts.length) return
@@ -1138,6 +1198,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     else {
       pause()
       go(state.parts.at(-1).b)
+      ViewMode('endPreview')
     }
     return true
   }
@@ -1149,6 +1210,8 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     }
     if (!setCuts(result.parts, result.index)) return false
     Original(false)
+    clip.current = true
+    ViewMode('clip')
     Action(how === 'append' ? 'Tramo añadido' : how === 'remove' ? 'Corte aplicado' : 'Clip creado')
     return true
   }
@@ -1161,29 +1224,51 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     else {
       pause()
       go(spans.at(-1).b, false, spans.length - 1, true)
+      ViewMode('end')
     }
   }
-  function onPlatform({ pos: t, duration, playing: on, title: trackTitle }) {
+  function onPlatform({ pos: t, duration, playing: on, title: trackTitle, ended }) {
     if (!connected) Connected(true)
     if (!dur && duration > 0.1 && Number.isFinite(duration)) {
       Meta({ ...meta, duration })
       Spans([{ a: 0, b: Math.min(duration, target) }])
     }
+    if (captionsState === 'reader' && dur && duration > dur + 0.5 && Number.isFinite(duration))
+      Meta({ ...meta, duration })
     if (trackTitle && trackTitle !== label) Label(trackTitle)
-    if (Date.now() < blockTick.current || !isFinite(t) || t < 0) return
-    if (on) {
-      if (checkPreview(t, 0.04)) return
-      if (run.current && clip.current && t >= active.b - 0.07) {
+    if (!Number.isFinite(t) || t < 0) return
+    const status = seekState(pending.current, t, on, Date.now())
+    if (status === 'keep') {
+      pending.current = null
+      return
+    }
+    if (status === 'wait') return
+    pending.current = null
+    if (status === 'timeout') {
+      pause()
+      if (liveJob.current?.listen) liveJob.current?.controller.abort()
+      error('El reproductor no llegó al punto elegido. Inicia el video y vuelve a pulsar Ver clip.')
+      return
+    }
+    if (on || (ended && run.current)) {
+      if (checkPreview(t, 0.028)) return
+      if (run.current && clip.current && (ended || t >= active.b - 0.045)) {
         next()
         return
       }
-      if (!run.current) {
+      if (!run.current && on) {
         run.current = true
         clip.current = false
+        ViewMode('source')
       }
-      if (!playing) Playing(true)
-      Pos(round(t))
-    } else if (playing) Playing(false)
+      if (playing !== on) Playing(on)
+      if (ended) run.current = false
+      if (Math.abs(t - pos) > 0.038) Pos(round(t))
+      if (ended && liveJob.current?.listen) liveJob.current?.finish?.()
+    } else {
+      if (playing) Playing(false)
+      // A paused embedded player may keep returning the previous keyframe. The editor owns the paused cursor.
+    }
   }
   useEffect(() => {
     if (!file) return
@@ -1280,11 +1365,25 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     }
   }
   useEffect(() => {
+    if (!session.file) {
+      tabIdentity.current = setTabIdentity()
+      CanCapture(!!tabIdentity.current)
+      if (src?.type === 'YouTube' && !session.words.length) {
+        const ctl = (sourceJob.current = new AbortController())
+        askReader('check', src.id, ctl.signal).then((found) => {
+          if (!found || ctl.signal.aborted || sourceJob.current !== ctl || liveJob.current) return
+          HasReader(true)
+          readPanel()
+        })
+      }
+    }
     if (session.file) analyze(session.file, dur, recipe?.parts, example || !session.auto)
     return () => {
       clearTimeout(timer.current)
       clearTimeout(scrub.current)
       proc.current?.abort()
+      sourceJob.current?.abort()
+      liveJob.current?.controller.abort()
       asr.current?.abort()
       if (last.current) URL.revokeObjectURL(last.current)
     }
@@ -1305,22 +1404,38 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     pause()
     History((h) => [...h.slice(-39), { spans, index }])
     Spans(parts)
-    go(t, false, i)
+    go(t, false, i, true)
+    Original(false)
     Mark(null)
     Action('')
     error('')
     return true
   }
+  function seekOriginal(t) {
+    const at = round(clamp(t, 0, dur))
+    const found = currentRange(spans, index, at)
+    Original(true)
+    go(at, false, found < 0 ? index : found)
+  }
+  function seekClip(sec) {
+    const [i, t] = locate(spans, sec)
+    Original(false)
+    go(t, false, i, true)
+  }
   function change(values, i = index) {
-    const x = { ...spans[i], ...values }
-    setCuts(
-      spans.map((s, k) => (i === k ? x : s)),
-      i,
-      values.b != null && values.a == null ? Math.max(x.a, x.b - 0.08) : x.a,
-    )
+    const edge = values.a != null ? 'a' : 'b'
+    const out = trimAt(spans, i, edge, values[edge], dur)
+    if (out.error) return error(out.error)
+    if (setCuts(out.parts, i, edge === 'a' ? out.a : out.b)) {
+      Action(out.moved ? 'Tramo reubicado' : edge === 'a' ? 'Inicio fijado' : 'Fin fijado')
+      Original(false)
+      clip.current = true
+      ViewMode('clip')
+    }
   }
   function add(a = pos, b = pos + Math.min(15, 180 - length)) {
-    setCuts([...spans, { a: round(Math.max(0, a)), b: round(Math.min(dur, b)) }], spans.length)
+    if (setCuts([...spans, { a: round(Math.max(0, a)), b: round(Math.min(dur, b)) }], spans.length))
+      Action('Tramo añadido')
   }
   function reorder(i, j) {
     let x = [...spans]
@@ -1334,28 +1449,166 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     Spans(prior.spans)
     Action('Corte deshecho')
     History(history.slice(0, -1))
-    go(prior.spans[prior.index].a, false, prior.index)
+    go(prior.spans[prior.index].a, false, prior.index, true)
   }
   function split() {
-    if (pos <= active.a + 0.099 || pos >= active.b - 0.099)
-      return error('Coloca el cursor dentro del tramo seleccionado para dividirlo.')
-    setCuts(
-      [
-        ...spans.slice(0, index),
-        { a: active.a, b: round(pos) },
-        { a: round(pos), b: active.b },
-        ...spans.slice(index + 1),
-      ],
-      index + 1,
-    )
+    const i = currentRange(spans, index, pos)
+    const parts = i < 0 ? null : splitAt(spans, i, pos)
+    if (!parts)
+      return error(
+        'Mueve el cursor dentro del tramo. Para empezar un tramo en este punto, pulsa Fijar inicio.',
+      )
+    if (setCuts(parts, i + 1)) {
+      Action('Dividido en dos')
+      Original(false)
+      ViewMode('clip')
+      clip.current = true
+    }
   }
   function playClip() {
+    if (!file && !external.current) {
+      error('Reproduce el original para conectar los controles de la plataforma.')
+      return
+    }
     Original(false)
     go(spans[0].a, true, 0, true)
   }
+  function playOne() {
+    if (!file && !external.current) return error('Primero inicia el reproductor de la plataforma.')
+    Original(false)
+    audition.current = { parts: [active], i: 0 }
+    go(active.a, true, index, false, true)
+  }
   function toggle() {
-    if (playing) pause()
-    else go(pos >= dur - 0.02 ? 0 : pos, true, index, clip.current && pos < active.b)
+    if (playing) {
+      pause()
+      return
+    }
+    if (viewMode === 'endPreview' || viewMode === 'selection') return playOne()
+    if (viewMode === 'end' || (viewMode === 'clip' && pos >= active.b - 0.001)) return playClip()
+    if (viewMode === 'clip' || clip.current) {
+      const [i, t] = boundedCursor(spans, index, pos)
+      go(t, true, i, true)
+    } else go(pos >= dur - 0.02 ? 0 : pos, true, index, false)
+  }
+  function stopLive() {
+    const job = liveJob.current
+    if (!job) return
+    if (job.finish && job.listen) {
+      pause()
+      job.finish()
+      job.finish = null
+    } else job.controller.abort()
+  }
+  async function beginShare(listen = true, at = pos) {
+    if (liveJob.current || !src || !tabIdentity.current) return
+    if (listen && !external.current)
+      return error('Inicia primero el reproductor para poder sincronizar las frases.')
+    const controller = new AbortController()
+    const job = (liveJob.current = { controller, listen })
+    const current = () => liveJob.current === job
+    sourceJob.current?.abort()
+    Reading(false)
+    Refreshing(false)
+    if (listen) pause()
+    focusPlayer()
+    Live(true)
+    LiveMessage('Selecciona esta pestaña de ClipSese' + (listen ? ' y activa su audio.' : '.'))
+    const handle = await connectTab({
+      identity: tabIdentity.current,
+      host: monitor.current,
+      signal: controller.signal,
+      listen,
+      lang,
+      player: () => external.current?.sample(),
+      status: (m) => {
+        if (current()) LiveMessage(m)
+      },
+      show: (v) => {
+        if (current()) Shared(v)
+      },
+      add: (x) => {
+        if (!current() || controller.signal.aborted) return
+        Coverage((old) => (old === null ? null : union([...old, { a: x.a, b: x.b }])))
+        if (x.words.length) {
+          Raw((old) => mergeWords(old, x))
+          CaptionsState('voice')
+        }
+      },
+      done: () => {
+        if (!current()) return
+        liveJob.current = null
+        Live(false)
+        Shared(null)
+        LiveMessage('')
+      },
+      error: (m) => error(m),
+    })
+    if (!handle || !current()) return
+    job.finish = handle.finish
+    if (listen) {
+      LiveMessage('Escuchando el video · activa el sonido del reproductor')
+      go(at, true, index, false)
+    } else LiveMessage('Vista de la pestaña activa')
+    focusPlayer()
+  }
+  async function readPanel() {
+    if (!src || src.type !== 'YouTube' || liveJob.current || reading) return
+    sourceJob.current?.abort()
+    const ctl = (sourceJob.current = new AbortController())
+    Reading(true)
+    ReaderMsg('')
+    const data = await askReader('transcript', src.id, ctl.signal)
+    if (!ctl.signal.aborted) {
+      const words = panelWords(data?.rows, dur)
+      if (words.length) {
+        const inferred = words.at(-1)[1]
+        if (!dur && inferred > 0) {
+          Meta((m) => (m.duration ? m : { ...m, duration: inferred }))
+          Spans((s) => (s[0]?.b ? s : [{ a: 0, b: Math.min(target, inferred) }]))
+        }
+        Raw(words)
+        CaptionsState('reader')
+        Coverage(dur && inferred < dur * 0.8 ? [{ a: words[0][0], b: inferred }] : null)
+        TrackLanguage('')
+      } else
+        ReaderMsg(
+          data?.message || 'No se obtuvo el texto del panel de YouTube. El audio sigue disponible.',
+        )
+    }
+    if (sourceJob.current === ctl) Reading(false)
+  }
+  async function retryText() {
+    if (refreshing || !src || liveJob.current) return
+    sourceJob.current?.abort()
+    const ctl = (sourceJob.current = new AbortController())
+    Refreshing(true)
+    try {
+      const response = await fetch('/engine/source', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: src.type, id: src.id, lang }),
+        signal: ctl.signal,
+        cache: 'no-store',
+      })
+      if (!response.ok) throw Error()
+      const data = await response.json()
+      if (ctl.signal.aborted) return
+      CaptionsState(data.status || 'unavailable')
+      if (data.words?.length) {
+        Raw(data.words)
+        Coverage(null)
+        TrackLanguage(data.language || '')
+        if (!dur && data.duration) {
+          Meta({ ...meta, duration: data.duration })
+          Spans([{ a: 0, b: Math.min(target, data.duration) }])
+        }
+      } else error('YouTube no entregó el texto. Puedes transcribir el audio aquí.')
+    } catch {
+      if (!ctl.signal.aborted) error('No se pudo leer la pista de YouTube.')
+    } finally {
+      if (sourceJob.current === ctl) Refreshing(false)
+    }
   }
   function adjust(key, val) {
     Zones((old) => old.map((z, k) => (k === zone ? { ...z, [key]: val } : z)))
@@ -1408,17 +1661,16 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       )
         return
       pause()
+      liveJob.current?.controller.abort()
+      sourceJob.current?.abort()
+      Reading(false)
+      Refreshing(false)
       if (!dur) Spans([{ a: 0, b: Math.min(m.duration, target) }])
       File(f)
       Meta(m)
       Label(f.name)
       Modal('')
-      analyze(
-        f,
-        m.duration,
-        dur && (recipe || chosen.current || pos > 0) ? spans : null,
-        !!words.length || !session.auto,
-      )
+      analyze(f, m.duration, null, !!words.length && !coverage)
     } catch (ex) {
       error(ex.message)
     }
@@ -1435,6 +1687,11 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       Spans([{ a: 0, b: Math.min(target, list.at(-1)[1]) }])
     }
     stopASR()
+    liveJob.current?.controller.abort()
+    sourceJob.current?.abort()
+    Reading(false)
+    Refreshing(false)
+    CaptionsState('imported')
     Raw(list)
     Edits([])
     Request({})
@@ -1529,6 +1786,24 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   const voiceStage = stage.startsWith('Leyendo audio') ? '' : stage
   const emptySpeech = (
     <NoTranscript
+      {...{
+        readPanel,
+        reading,
+        hasReader,
+        readerMsg,
+        src,
+        live,
+        liveMessage,
+        refreshing,
+        retryText,
+        beginShare,
+        canCapture,
+        captionsState,
+        connected,
+        pos,
+        stopLive,
+      }}
+      listening={!!liveJob.current?.listen}
       stage={voiceStage}
       file={file}
       bind={bind}
@@ -1539,7 +1814,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   )
   const extras = (
     <details className="moreText">
-      <summary>Más opciones de transcripción y subtítulos</summary>
+      <summary>Más opciones de subtítulos</summary>
       <p className="hint">
         Usa un SRT o VTT solo si quieres sustituir el texto actual. Los tiempos por palabra se estiman a
         partir de cada línea importada.
@@ -1619,11 +1894,31 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <Info />
           <span>
             {words.length
-              ? 'Puedes seleccionar momentos por texto.'
-              : 'Puedes marcar los tiempos en el reproductor o importar subtítulos.'}{' '}
-            Para exportar, vincula la grabación con la misma duración.
+              ? captionsState === 'voice'
+                ? 'Voz transcrita en este dispositivo'
+                : captionsState === 'imported'
+                  ? 'Subtítulos importados'
+                  : 'Subtítulos de ' + src.type + (languageTrack ? ' · ' + languageTrack : '')
+              : live && liveJob.current?.listen
+                ? 'Transcripción en curso'
+                : src.type === 'YouTube'
+                  ? 'El reproductor y el texto de YouTube se cargan por separado.'
+                  : 'Transcribe el audio de Twitch desde Cortar por texto.'}{' '}
+            Para exportar el MP4 necesitas el video.
           </span>
+          {!words.length && (
+            <button className="plain link" onClick={() => openText()}>
+              Obtener texto
+            </button>
+          )}
           {bind}
+        </div>
+      )}
+      {live && (
+        <div className="notice tabNotice" role="status">
+          <AudioLines />
+          <span>{liveMessage}</span>
+          <button onClick={stopLive}>Detener</button>
         </div>
       )}
       {!dur && (
@@ -1748,7 +2043,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                     {playing ? <Pause /> : <Play />}
                   </button>
                 )}
-                <Time label="Cursor del original" value={pos} change={(n) => go(n)} />
+                <Time label="Cursor del original" value={pos} change={seekOriginal} />
                 <small>/ {clock(dur)}</small>
               </div>
               {(file || (connected && dur > 0)) && (
@@ -1760,7 +2055,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
             </div>
             {dur > 0 && (
               <>
-                <Wave dur={dur} spans={spans} env={energy} pos={pos} gaps={gaps} seek={(n) => go(n)} />
+                <Wave dur={dur} spans={spans} env={energy} pos={pos} gaps={gaps} seek={seekOriginal} />
                 <input
                   aria-label="Buscar en el original"
                   className="seek"
@@ -1769,16 +2064,36 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   max={dur}
                   step=".05"
                   value={pos}
-                  onChange={(e) => go(+e.target.value)}
+                  onChange={(e) => seekOriginal(+e.target.value)}
+                />
+                <SelectionBar
+                  {...{ active, index, pos, playing, pause }}
+                  seek={seekOriginal}
+                  play={playOne}
+                  clipPlaying={viewMode === 'selection'}
+                  canPlay={!!file || connected}
+                  reset={() => seekOriginal(active.a)}
+                  action={
+                    viewMode === 'selection'
+                      ? 'Reproduciendo tramo'
+                      : viewMode === 'clip' && playing
+                        ? 'Reproduciendo montaje'
+                        : cutAction
+                  }
                 />
                 <div className="tools">
                   <button onClick={() => change({ a: round(pos) })}>Fijar inicio</button>
-                  <button onClick={split}>
+                  <button onClick={split} title="Separa en dos sin borrar nada">
                     <Scissors />
                     Dividir
                   </button>
                   <button onClick={() => change({ b: round(pos) })}>Fijar fin</button>
                 </div>
+                <p className="trimHint">
+                  {cutAction === 'Dividido en dos'
+                    ? 'Los dos tramos se conservan. Elimina el que no quieras con la papelera.'
+                    : 'Marca inicio y fin en el original. Dividir conserva las dos partes.'}
+                </p>
                 <div className="between subhead">
                   <h3>
                     Montaje{' '}
@@ -1797,7 +2112,10 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                       style={{ flex: s.b - s.a }}
                       title={'Tramo ' + (i + 1)}
                       className={i === index ? 'current' : ''}
-                      onClick={() => go(s.a, false, i)}
+                      onClick={() => {
+                        Original(false)
+                        go(s.a, false, i, true)
+                      }}
                     >
                       {i + 1}
                     </button>
@@ -1811,15 +2129,18 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   max={length}
                   step=".05"
                   value={clipTime}
-                  onChange={(e) => {
-                    const [i, t] = locate(spans, +e.target.value)
-                    go(t, false, i, true)
-                  }}
+                  onChange={(e) => seekClip(+e.target.value)}
                 />
                 <div className="cutlist">
                   {spans.map((s, i) => (
                     <div key={i} className={'cutrow ' + (i === index ? 'cur' : '')}>
-                      <button className="num" onClick={() => go(s.a, false, i)}>
+                      <button
+                        className="num"
+                        onClick={() => {
+                          Original(false)
+                          go(s.a, false, i, true)
+                        }}
+                      >
                         {i + 1}
                       </button>
                       <Time label={'Inicio ' + (i + 1)} value={s.a} change={(a) => change({ a }, i)} />
@@ -1873,7 +2194,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                       mark == null
                         ? Mark(round(pos))
                         : pos > mark
-                          ? setCuts(subtract(spans, [{ a: mark, b: round(pos) }]))
+                          ? apply([{ a: mark, b: round(pos) }], 'remove')
                           : error('El final debe ir después de la marca.')
                     }
                   >
@@ -1923,8 +2244,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
               canUndo={!!history.length}
               undo={undo}
               play={() => {
-                if (file || connected) playClip()
-                else go(spans[0].a)
+                playClip()
                 focusPlayer()
               }}
             />
@@ -1938,7 +2258,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 focus,
                 mode,
                 target,
-                stage: voiceStage,
+                stage: live && liveJob.current?.listen ? 'Escuchando' : voiceStage,
                 openText,
                 apply,
                 preview,
@@ -2009,15 +2329,55 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   QueryT(line.text)
                 }}
                 partial={coverage?.length > 0 && !stage && total(coverage) < dur - 0.1}
+                tools={
+                  !file &&
+                  words.length > 0 && (
+                    <div className="speechStatus">
+                      <span>
+                        {captionsState === 'voice'
+                          ? 'Voz de la pestaña'
+                          : captionsState === 'imported'
+                            ? 'Texto importado'
+                            : captionsState === 'reader'
+                              ? 'Panel de YouTube · tiempos aproximados'
+                              : 'Texto de YouTube'}{' '}
+                        · {words.length} palabras
+                      </span>
+                      {live ? (
+                        <button onClick={stopLive}>Terminar</button>
+                      ) : canCapture && captionsState === 'voice' ? (
+                        <button onClick={() => beginShare(true)}>Continuar desde aquí</button>
+                      ) : null}
+                    </div>
+                  )
+                }
               />
             )}
             {tab === 'visual' && (
               <>
-                {!file && (
-                  <div className="notice">
-                    Vincula tu archivo para ver el diseño en la previsualización. {bind}
-                  </div>
-                )}
+                <Viewfinder
+                  {...{
+                    file,
+                    src,
+                    video,
+                    shared,
+                    edit,
+                    zone,
+                    clipTime,
+                    active,
+                    pos,
+                    playing,
+                    pause,
+                    length,
+                    live,
+                  }}
+                  setZone={Zone}
+                  move={(x, y) => Zones((old) => old.map((z, k) => (k === zone ? { ...z, x, y } : z)))}
+                  seek={seekClip}
+                  play={playClip}
+                  shareOK={canCapture}
+                  beginShare={() => beginShare(false)}
+                />
                 <h3>Encuadre</h3>
                 <Chips
                   options={[
@@ -2032,15 +2392,19 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 {layout !== 'fit' && (
                   <>
                     {layout !== 'single' && (
-                      <Chips
-                        options={[
-                          [0, layout === 'pack' ? 'Cara' : 'Cámara 1'],
-                          [1, layout === 'pack' ? 'Cartas' : 'Cámara 2'],
-                        ]}
-                        value={zone}
-                        change={Zone}
-                      />
+                      <button className="plain link flip" onClick={() => Zones((z) => [z[1], z[0]])}>
+                        Intercambiar zonas
+                      </button>
                     )}
+                    <small className="zoneName">
+                      {layout === 'single'
+                        ? 'Cámara'
+                        : layout === 'pack'
+                          ? zone
+                            ? 'Cartas'
+                            : 'Cara'
+                          : 'Cámara ' + (zone + 1)}
+                    </small>
                     {['x', 'y', 'z'].map((k, i) => (
                       <Slide
                         key={k}
@@ -2059,6 +2423,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   maxLength={90}
                   value={title}
                   onChange={(e) => {
+                    if (!title && e.target.value && clipTime >= titleA + titleDur) seekClip(titleA)
                     Title(e.target.value)
                     Original(false)
                   }}
@@ -2099,7 +2464,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 />
                 {!cues.length && (
                   <p className="hint">
-                    Pulsa Cortar por texto para transcribir el audio de estos tramos.
+                    <button className="plain link" onClick={() => openText()}>
+                      Transcribir para añadir subtítulos
+                    </button>
                   </p>
                 )}
                 {cap !== 'none' && (

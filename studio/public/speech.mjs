@@ -32,7 +32,8 @@ self.onmessage = async ({ data }) => {
     })
   } catch {
     self.postMessage({
-      error: 'Whisper no pudo procesar el audio. Comprueba la conexión o importa un SRT.',
+      error:
+        'Whisper no pudo procesar el audio. Revisa la conexión para descargar el modelo o prueba con un tramo más corto.',
     })
   }
 }

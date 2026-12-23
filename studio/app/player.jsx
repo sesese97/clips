@@ -64,6 +64,17 @@ export function PlatformPlayer({ src, start, handle, report, failed }) {
     function ready() {
       if (!active) return
       handle.current = {
+        sample() {
+          if (!active || !inst) return null
+          try {
+            return {
+              time: Number(inst.getCurrentTime()),
+              playing: yt ? inst.getPlayerState() === 1 : !inst.isPaused(),
+            }
+          } catch {
+            return null
+          }
+        },
         play() {
           if (yt) inst.playVideo()
           else inst.play()
@@ -89,9 +100,10 @@ export function PlatformPlayer({ src, start, handle, report, failed }) {
             pos,
             playing,
             title: yt ? inst.getVideoData()?.title : null,
+            ended: yt ? inst.getPlayerState() === 0 : duration > 0 && pos >= duration - 0.04,
           })
         } catch {}
-      }, 140)
+      }, 55)
     }
     load(src.type)
       .then((Player) => {

@@ -1,3 +1,4 @@
+import { cropRects } from './cutting.mjs'
 import { clamp, total, round } from './engine.mjs'
 const media = () => import('./mediabunny.mjs')
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h })
@@ -50,36 +51,7 @@ export function draw(c, source, edit, time) {
   if (!sw || !sh) return
   c.fillStyle = '#0b0e13'
   c.fillRect(0, 0, w, h)
-  function zone(x, y, W, H, z) {
-    const scale = Math.min(sw / W, sh / H) / z.z,
-      cw = W * scale,
-      ch = H * scale
-    c.drawImage(
-      source,
-      clamp(z.x * sw - cw / 2, 0, sw - cw),
-      clamp(z.y * sh - ch / 2, 0, sh - ch),
-      cw,
-      ch,
-      x,
-      y,
-      W,
-      H,
-    )
-  }
-  if (edit.layout === 'fit') {
-    const f = Math.min(w / sw, h / sh)
-    c.drawImage(source, (w - sw * f) / 2, (h - sh * f) / 2, sw * f, sh * f)
-  } else if (edit.layout === 'single') zone(0, 0, w, h, edit.zones[0])
-  else {
-    const r = edit.layout === 'pack' ? 0.4 : 0.5
-    if (w > h) {
-      zone(0, 0, w * r, h, edit.zones[0])
-      zone(w * r, 0, w * (1 - r), h, edit.zones[1])
-    } else {
-      zone(0, 0, w, h * r, edit.zones[0])
-      zone(0, h * r, w, h * (1 - r), edit.zones[1])
-    }
-  }
+  for (const rect of cropRects(sw, sh, w, h, edit.layout, edit.zones)) c.drawImage(source, ...rect)
   for (const im of edit.images) {
     if (time + 1e-6 < im.a || time >= im.b || !im.img) continue
     let iw = w * im.w,
@@ -165,7 +137,7 @@ export async function analyzeFile(
     const data = await load(file)
     input = data.input
     if (!data.audio || !(await data.audio.canDecode()))
-      throw Error('Este navegador no puede decodificar la pista de audio. Puedes importar SRT o VTT.')
+      throw Error('Este navegador no puede leer el audio. Prueba la grabación en MP4 con audio AAC.')
     const sink = new data.m.AudioBufferSink(data.audio)
     const call = (data, transfers = []) =>
       new Promise((ok, fail) => {
@@ -179,7 +151,8 @@ export async function analyzeFile(
         }
         sig.addEventListener('abort', stop, { once: true })
         worker.onmessage = (e) => (e.data.stage ? emit({ stage: e.data.stage }) : done(e.data))
-        worker.onerror = () => done({ error: 'No se pudo abrir Whisper. Puedes trabajar con un SRT.' })
+        worker.onerror = () =>
+          done({ error: 'No se pudo abrir Whisper. Revisa tu conexión y pulsa Transcribir video.' })
         worker.postMessage(data, transfers)
       })
     if (!onlyWave) {

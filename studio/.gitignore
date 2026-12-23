@@ -8,6 +8,7 @@ public/*
 !public/casco.webp
 !public/speech.mjs
 !public/moments.mjs
+!public/voice-buffer.js
 *.mp4
 *.srt
 *.webm
