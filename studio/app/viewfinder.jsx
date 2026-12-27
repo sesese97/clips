@@ -1,6 +1,7 @@
 'use client'
 import React, { useState, useRef, useEffect } from 'react'
-import { Play, Pause, ChevronLeft, ChevronRight } from 'lucide-react'
+import { intactFrame } from './tab.mjs'
+import { Play, Pause, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 import { size, draw } from './media.mjs'
 import { cropRects, isInside } from './cutting.mjs'
 import { clamp, clock, round } from './engine.mjs'
@@ -53,13 +54,16 @@ export function Viewfinder({
   seek,
   length,
   beginShare,
+  download,
   shareOK,
   live,
 }) {
   const [still, Still] = useState(null),
     [snapshot, Snapshot] = useState('Guía de encuadre')
   const original = useRef(null),
-    output = useRef(null)
+    output = useRef(null),
+    frozen = useRef(null),
+    [frameLabel, FrameLabel] = useState('')
   const [w, h] = size(edit.aspect, 360)
   const inside = isInside(active, pos)
   const time = inside ? clipTime : Math.max(0, Math.min(clipTime - 0.04, length - 0.04))
@@ -98,7 +102,29 @@ export function Viewfinder({
       b = output.current
     if (!a || !b) return
     function paint() {
-      const ref = file ? video.current : shared?.videoWidth ? shared : still
+      let ref = file ? video.current : still
+      if (shared && !file) {
+        const good = shared.readyState >= 2 && intactFrame(shared.videoWidth, shared.videoHeight)
+        if (good && playing) {
+          if (!frozen.current)
+            frozen.current = Object.assign(document.createElement('canvas'), {
+              width: 960,
+              height: 540,
+            })
+          frozen.current.getContext('2d').drawImage(shared, 0, 0, 960, 540)
+        }
+        // Never stretch a clipped region or replace a playing frame with the paused player UI.
+        ref = frozen.current || still
+        FrameLabel(
+          !frozen.current
+            ? 'Reproduce para ver la imagen'
+            : !good
+              ? 'Último cuadro completo'
+              : !playing
+                ? 'Último cuadro en reproducción'
+                : 'Vista de la pestaña',
+        )
+      } else frozen.current = null
       if (!ref || ('readyState' in ref && ref.readyState < 2)) return
       const sw = ref.videoWidth || ref.width,
         sh = ref.videoHeight || ref.height
@@ -141,7 +167,7 @@ export function Viewfinder({
       v?.removeEventListener('seeked', paint)
       v?.removeEventListener('loadeddata', paint)
     }
-  }, [file, video, shared, still, w, h, edit, zone, pos, time])
+  }, [file, video, shared, still, w, h, edit, zone, pos, time, playing])
   function update(e) {
     if (edit.layout === 'fit') return
     const r = e.currentTarget.getBoundingClientRect()
@@ -185,7 +211,7 @@ export function Viewfinder({
               ))}
             </div>
           )}
-          <small>{file ? 'Fotograma del original' : shared ? 'Vista de la pestaña' : snapshot}</small>
+          <small>{file ? 'Fotograma del original' : shared ? frameLabel : snapshot}</small>
         </div>
         <canvas
           className="resultPreview"
@@ -212,6 +238,10 @@ export function Viewfinder({
           value={time}
           onChange={(e) => seek(+e.target.value)}
         />
+        <button className="primary downloadHere" onClick={download} disabled={!length}>
+          <Download />
+          Descargar clip
+        </button>
       </div>
       {!file && !shared && (
         <p>

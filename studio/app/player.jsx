@@ -70,9 +70,33 @@ export function PlatformPlayer({ src, start, handle, report, failed }) {
             return {
               time: Number(inst.getCurrentTime()),
               playing: yt ? inst.getPlayerState() === 1 : !inst.isPaused(),
+              ended: yt
+                ? inst.getPlayerState() === 0
+                : inst.getDuration() > 0 && inst.getCurrentTime() >= inst.getDuration() - 0.035,
+              muted: !!(yt ? inst.isMuted?.() : inst.getMuted?.()) || inst.getVolume?.() === 0,
             }
           } catch {
             return null
+          }
+        },
+        forRecording() {
+          const muted = yt ? inst.isMuted?.() : inst.getMuted?.()
+          const volume = inst.getVolume?.()
+          const rate = inst.getPlaybackRate?.()
+          if (rate && rate !== 1) inst.setPlaybackRate?.(1)
+          if (muted) {
+            if (yt) inst.unMute?.()
+            else inst.setMuted?.(false)
+          }
+          if (volume === 0) inst.setVolume?.(yt ? 70 : 0.7)
+          return () => {
+            if (!active) return
+            if (muted) {
+              if (yt) inst.mute?.()
+              else inst.setMuted?.(true)
+            }
+            if (volume === 0) inst.setVolume?.(0)
+            if (rate && rate !== 1) inst.setPlaybackRate?.(rate)
           }
         },
         play() {

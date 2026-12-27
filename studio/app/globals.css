@@ -2250,3 +2250,185 @@ button.flip {
   font-size: 14px;
   font-weight: 600;
 }
+
+/* The captured player must stay fully visible; controls scroll separately. */
+.viewport.embedded {
+  isolation: isolate;
+  background: #090b0e;
+}
+@media (min-width: 801px) {
+  .editor.hasLive .mainpanel {
+    position: sticky;
+    top: 12px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 24px);
+  }
+  .editor.hasLive .mainpanel > .bar {
+    flex: none;
+    padding: 6px 14px;
+  }
+  .editor.hasLive .viewport.embedded {
+    min-height: 0;
+    flex: none;
+    align-self: center;
+    width: min(100%, 82dvh);
+    aspect-ratio: 16/9;
+  }
+  .editor.hasLive .mainpanel > .pad {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+    min-height: 0;
+  }
+  .editor.hasLive .sidebar > .pad {
+    overscroll-behavior: contain;
+  }
+}
+.lastDownload,
+.downloadSpec {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  background: #1a2522;
+  color: #dceadb;
+  padding: 10px 16px;
+  border: 1px solid #344438;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.lastDownload {
+  margin-bottom: 14px;
+}
+.lastDownload span {
+  flex: 1 170px;
+}
+.lastDownload .button,
+.montageDownload {
+  background: #252f1d;
+  border-color: #4f6429;
+  color: var(--lime);
+}
+.montageDownload {
+  margin-top: 13px;
+}
+.modal p.downloadError {
+  background: #402b17;
+  color: #ffe7b2;
+  border-radius: 10px;
+  padding: 12px;
+}
+.modal .fileOption {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.fileOption .link {
+  margin: 6px 18px 0 0;
+}
+.modal .captureNote {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.designTransport .downloadHere {
+  flex: none;
+  min-height: 38px;
+  padding: 8px 11px;
+  color: #131908;
+  font-size: 13px;
+  gap: 6px;
+}
+.downloadHere svg {
+  width: 16px;
+  height: 16px;
+}
+.designTransport input[type='range'] {
+  min-width: 30px;
+}
+@container finder (max-width:390px) {
+  .designTransport .downloadHere {
+    padding: 7px 9px;
+  }
+  .designTransport .downloadHere svg {
+    display: none;
+  }
+}
+html:has(.recordingTab),
+body:has(.recordingTab) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.recordingTab .mainpanel {
+  position: static;
+  overflow: visible;
+}
+.recordingTab::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: #090b10;
+  z-index: 70;
+}
+.recordingTab .viewport.embedded {
+  position: fixed;
+  z-index: 71;
+  left: 50%;
+  top: calc((100dvh - 126px) / 2);
+  transform: translate(-50%, -50%);
+  min-height: 0;
+  height: auto;
+  width: min(calc(100vw - 32px), calc((100dvh - 158px) * 16 / 9));
+  aspect-ratio: 16/9;
+  isolation: isolate;
+  overflow: hidden;
+}
+.recordingStatus {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 72;
+  width: min(980px, 96vw);
+  height: 126px;
+  padding: 14px 14px 12px;
+  background: #101419;
+  border-radius: 14px 14px 0 0;
+}
+.recordingStatus .between {
+  gap: 14px;
+}
+.captureCopy {
+  flex: 1;
+}
+.captureCopy i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff745b;
+  margin-right: 9px;
+  vertical-align: 2px;
+}
+.captureCopy strong,
+.captureCopy small {
+  display: block;
+}
+.captureCopy small {
+  margin-top: 5px;
+}
+.recordingStatus progress {
+  width: 100%;
+  margin-top: 10px;
+  height: 6px;
+}
+.recordingStatus .mono {
+  color: var(--lime);
+}
+@media (max-width: 650px) {
+  .captureCopy small {
+    display: none;
+  }
+  .recordingStatus .between {
+    gap: 7px;
+  }
+}

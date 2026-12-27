@@ -1,3 +1,4 @@
+import { requestTab, isolatePlayer, supportsPlayerCapture } from './tab.mjs'
 import { round, clamp, clock } from './engine.mjs'
 // Match tab time with original time. A seek should never join unrelated audio in the same batch.
 export function makeBuffer(deliver) {
@@ -194,33 +195,12 @@ export async function connectTab({
     }
   }
   try {
-    const devices = navigator.mediaDevices
-    if (!identity) throw Error('Usa Chrome de escritorio para compartir solo esta pestaña.')
-    const pending = devices.getDisplayMedia({
-      video: { displaySurface: 'browser', frameRate: { ideal: 15, max: 30 } },
-      audio: listen ? { suppressLocalAudioPlayback: false } : false,
-      preferCurrentTab: true,
-      selfBrowserSurface: 'include',
-      systemAudio: 'exclude',
-      surfaceSwitching: 'exclude',
-      monitorTypeSurfaces: 'exclude',
-    })
-    stream = await pending
+    stream = await requestTab(identity, listen)
     if (signal.aborted) {
       halt()
       return
     }
     const track = stream.getVideoTracks()[0]
-    if (
-      !track ||
-      track.getSettings().displaySurface !== 'browser' ||
-      track.getCaptureHandle?.()?.handle !== identity
-    )
-      throw Error(
-        'Selecciona la pestaña de ClipSese Studio, donde está el reproductor. Se cerró la otra selección.',
-      )
-    if (listen && !stream.getAudioTracks().length)
-      throw Error('Activa «Compartir audio de la pestaña» y vuelve a intentar.')
     track.onended = finish
     track.oncapturehandlechange = () => {
       if (track.getCaptureHandle()?.handle !== identity) finish()
@@ -270,10 +250,9 @@ export async function connectTab({
       // The worklet emits no samples to the output. Keep the graph running without an audio loop.
       source.connect(processor).connect(ctx.destination)
     }
-    if (window.CropTarget && typeof track.cropTo === 'function' && host) {
+    if (supportsPlayerCapture() && host) {
       try {
-        const target = await window.CropTarget.fromElement(host)
-        await track.cropTo(target)
+        await isolatePlayer(track, host)
         if (finished || ending) return
         video = document.createElement('video')
         video.muted = true

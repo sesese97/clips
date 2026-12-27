@@ -39,6 +39,9 @@ import { MomentFinder, TextCutter, NoTranscript, Applied } from './finder.jsx'
 import { transcriptIndex, editRanges, applyEdits, retainEdits, captionWords } from './selection.mjs'
 import { trimAt, splitAt, isInside, currentRange, boundedCursor, seekState } from './cutting.mjs'
 import { connectTab, setTabIdentity, mergeWords } from './live.mjs'
+import { readRecipe } from './recipe.mjs'
+import { recordLink } from './recordLink.mjs'
+import { supportsPlayerCapture } from './tab.mjs'
 import { askReader, panelWords } from './linkReader.mjs'
 import { Viewfinder, SelectionBar } from './viewfinder.jsx'
 import { PlatformPlayer } from './player.jsx'
@@ -389,6 +392,12 @@ function Help({ close }) {
         sin acceso al fotograma, se indica que la referencia es fija. Vincula la misma grabación para
         ver el fotograma exacto y exportar el MP4.
       </p>
+      <p>
+        En Chrome de escritorio también puedes pulsar Descargar clip y Grabar con audio. En el selector,
+        comparte esta misma pestaña de ClipSese con audio. El editor reproduce los cortes y prepara el
+        archivo en el dispositivo. Mantén la ventana visible y el puntero fuera del video. Los elementos
+        que muestre la plataforma pueden quedar grabados.
+      </p>
       <h3>Privacidad</h3>
       <p>
         Los archivos se procesan en este dispositivo. Whisper descarga el modelo de voz al transcribir
@@ -450,30 +459,26 @@ export default function Studio() {
     try {
       Custom(JSON.parse(localStorage.getItem(dicKey) || '{}'))
     } catch {}
-    const p = new URLSearchParams(location.hash.slice(1))
-    if (p.get('yt') || p.get('tw')) {
-      let url = p.has('yt')
-        ? 'https://www.youtube.com/watch?v=' + p.get('yt')
-        : 'https://www.twitch.tv/videos/' + p.get('tw')
-      let parts = (p.get('cuts') || '')
-        .split(',')
-        .map((x) => x.split('-').map(Number))
-        .filter(([a, b]) => a >= 0 && b - a >= 0.1 && b < 86400)
-        .map(([a, b]) => ({ a, b }))
-      if (fromLink(url) && parts.length && parts.length <= 60 && total(parts) <= 180) {
-        Link(url)
-        prefill.current = {
-          url,
-          parts,
-          duration: clamp(Number(p.get('dur')) || 0, 0, 86400),
-          title: (p.get('title') || '').slice(0, 90),
-        }
-        if (Object.hasOwn(profiles, p.get('mode'))) Mode(p.get('mode'))
-        history.replaceState(null, '', location.pathname)
-      }
-    }
+    if (restoreRecipe(location.hash)) history.replaceState(null, '', location.pathname)
     return () => active.current?.abort()
   }, [])
+  function restoreRecipe(hash) {
+    const item = readRecipe(hash)
+    if (!item) return false
+    prefill.current = item
+    Link(item.url)
+    if (item.mode) Mode(item.mode)
+    return true
+  }
+  function pasteLink(value) {
+    try {
+      const u = new URL(value.trim())
+      if (u.origin === location.origin && u.pathname === location.pathname && restoreRecipe(u.hash))
+        return
+    } catch {}
+    if (prefill.current?.url !== value.trim()) prefill.current = null
+    Link(value)
+  }
   async function begin(example = false) {
     if (busy) return
     const source = fromLink(link),
@@ -651,10 +656,10 @@ export default function Studio() {
                         type="text"
                         inputMode="url"
                         autoComplete="off"
-                        placeholder="Pega un enlace de YouTube o Twitch"
+                        placeholder="Enlace de YouTube, Twitch o de tus cortes"
                         value={link}
                         onChange={(e) => {
-                          Link(e.target.value)
+                          pasteLink(e.target.value)
                           Warn('')
                         }}
                       />
@@ -775,7 +780,8 @@ export default function Studio() {
           <p className="explain">
             Los enlaces de YouTube buscan los subtítulos automáticamente. Si la plataforma no los
             entrega, puedes transcribir la pestaña en Chrome de escritorio o usar tu grabación. Para
-            exportar necesitas el video. Los archivos se procesan aquí.
+            descargar desde un enlace puedes grabar la reproducción con audio en Chrome de escritorio.
+            También puedes usar el video original. Todo se procesa en tu dispositivo.
           </p>
         </main>
       ) : (
@@ -937,6 +943,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     pending = useRef(null),
     tabIdentity = useRef(null),
     liveJob = useRef(null),
+    savingTab = useRef(false),
+    [recording, Recording] = state(false),
+    [exportError, ExportError] = state(''),
     sourceJob = useRef(null),
     [captionsState, CaptionsState] = state(session.transcriptStatus),
     [languageTrack, TrackLanguage] = state(session.trackLanguage),
@@ -951,29 +960,30 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     [viewMode, ViewMode] = state('source'),
     [connected, Connected] = state(false),
     [failed, Failure] = state(false)
+  const design = recipe && recipe.mode === mode ? recipe.design : null
   const presetCuts = recipe?.parts
   const [spans, Spans] = state(presetCuts?.length ? presetCuts : [{ a: 0, b: Math.min(target, dur) }]),
     [history, History] = state([]),
     [index, Index] = state(0),
     [pos, Pos] = state(presetCuts?.[0]?.a || 0)
-  const [layout, Layout] = state(example ? 'fit' : profiles[mode].layout),
-    [zones, Zones] = state(presets[layout]),
+  const [layout, Layout] = state(design?.layout ?? (example ? 'fit' : profiles[mode].layout)),
+    [zones, Zones] = state(design?.zones ?? presets[layout]),
     [zone, Zone] = state(0),
-    [aspect, Aspect] = state(example ? '16:9' : '9:16'),
-    [quality, Q] = state(720)
+    [aspect, Aspect] = state(design?.aspect ?? (example ? '16:9' : '9:16')),
+    [quality, Q] = state(design?.quality ?? 720)
   const [tab, Tab] = state(src && !session.words.length && !session.file ? 'text' : 'ideas'),
     [request, Request] = state(null),
     [cutAction, Action] = state(''),
     [original, Original] = state(false),
     [title, Title] = state(recipe?.title || ''),
-    [style, Style] = state('broadcast'),
-    [titleA, TA] = state(0),
-    [titleDur, TD] = state(4),
-    [titleY, TY] = state(0.14),
+    [style, Style] = state(design?.style ?? 'broadcast'),
+    [titleA, TA] = state(design?.titleA ?? 0),
+    [titleDur, TD] = state(design?.titleDur ?? 4),
+    [titleY, TY] = state(design?.titleY ?? 0.14),
     [imgs, Imgs] = state([]),
     [selected, Sel] = state(0),
-    [cap, Cap] = state('pop'),
-    [capY, CY] = state(0.75)
+    [cap, Cap] = state(design?.cap ?? 'pop'),
+    [capY, CY] = state(design?.capY ?? 0.75)
   const [err, Err] = state(''),
     [edits, Edits] = state([]),
     [making, Making] = state(''),
@@ -1081,12 +1091,32 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         cuts: spans.map((s) => s.a + '-' + s.b).join(','),
         mode,
         title,
+        design: JSON.stringify(
+          { layout, zones, aspect, quality, style, titleA, titleDur, titleY, cap, capY },
+          (_, v) => (typeof v === 'number' ? round(v) : v),
+        ),
       }).toString()
   function error(x) {
     Err(x)
     clearTimeout(timer.current)
     if (x) timer.current = setTimeout(() => Err(''), 11000)
   }
+  useEffect(() => {
+    if (!recording) return
+    const cancel = (e) => {
+      if (e.key === 'Escape') proc.current?.abort()
+    }
+    const leaving = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('keydown', cancel)
+    window.addEventListener('beforeunload', leaving)
+    return () => {
+      window.removeEventListener('keydown', cancel)
+      window.removeEventListener('beforeunload', leaving)
+    }
+  }, [recording])
   function pause() {
     pending.current = null
     audition.current = null
@@ -1228,6 +1258,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     }
   }
   function onPlatform({ pos: t, duration, playing: on, title: trackTitle, ended }) {
+    if (savingTab.current) return
     if (!connected) Connected(true)
     if (!dur && duration > 0.1 && Number.isFinite(duration)) {
       Meta({ ...meta, duration })
@@ -1702,21 +1733,46 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     Edits((old) => [...retainEdits(old, l), { a: l.a, b: l.b, text: q.trim() }])
     Selection(null)
   }
-  async function exportClip(fallback = false) {
+  const canRecord = !!(canCapture && supportsPlayerCapture())
+  function openDownload() {
+    if (making || !dur || !length) return
+    ExportError('')
     if (!file) {
+      pause()
       Modal('attach')
-      return
-    }
-    if (making) return
+    } else exportClip()
+  }
+  async function exportClip(fallback = false) {
+    if (making || savingTab.current) return
+    if (!file && (!canRecord || !external.current))
+      return error('Reproduce el video para conectar el enlace o vincula la grabación.')
     pause()
     Modal('')
     error('')
+    ExportError('')
     P(0)
     const sig = (proc.current = new AbortController()).signal
     try {
-      if (last.current) URL.revokeObjectURL(last.current)
       let blob
-      if (!fallback) {
+      if (!file) {
+        liveJob.current?.controller.abort()
+        sourceJob.current?.abort()
+        Reading(false)
+        Refreshing(false)
+        savingTab.current = true
+        Recording(true)
+        Making('Elige esta pestaña de ClipSese con audio')
+        blob = await recordLink({
+          edit,
+          signal: sig,
+          identity: tabIdentity.current,
+          host: monitor.current,
+          player: external.current,
+          status: Making,
+          progress: P,
+        })
+        await verify(blob, length)
+      } else if (!fallback) {
         Making('Exportando en el dispositivo')
         try {
           blob = await encode(file, edit, sig, P)
@@ -1733,18 +1789,42 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         if (!blob.size) throw Error('No se creó el archivo.')
       }
       if (sig.aborted) return
-      const url = (last.current = URL.createObjectURL(blob))
-      Result({ url, blob, ext: blob.type.includes('mp4') ? 'mp4' : 'webm' })
+      const url = URL.createObjectURL(blob)
+      if (last.current) URL.revokeObjectURL(last.current)
+      last.current = url
+      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm'
+      const filename =
+        (title
+          .trim()
+          .replace(/[^0-9\p{L} _-]/gu, '')
+          .trim()
+          .slice(0, 70) || 'ClipSese') +
+        '.' +
+        ext
+      Result({ url, blob, ext, filename, length, aspect, quality, tab: !file })
       Modal('result')
     } catch (e) {
-      if (!sig.aborted) error(e.message)
+      if (!sig.aborted) {
+        if (!file) {
+          ExportError(e.message || 'No se pudo completar la grabación. Tus cortes se conservan.')
+          Modal('attach')
+        } else error(e.message)
+      }
     } finally {
+      if (!file) {
+        savingTab.current = false
+        Recording(false)
+        try {
+          external.current?.seek(pos)
+          external.current?.pause()
+        } catch {}
+      }
       Making('')
     }
   }
   async function share() {
     try {
-      let files = [new window.File([result.blob], 'ClipSese.' + result.ext, { type: result.blob.type })]
+      let files = [new window.File([result.blob], result.filename, { type: result.blob.type })]
       if (navigator.canShare?.({ files })) await navigator.share({ files })
       else error('Usa Descargar para guardar el video en Archivos.')
     } catch (e) {
@@ -1846,7 +1926,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   )
 
   return (
-    <main className="editor">
+    <main className={'editor' + (live && !file ? ' hasLive' : '') + (recording ? ' recordingTab' : '')}>
       <input ref={attachInput} type="file" accept="video/*,.mkv" hidden onChange={addFile} />
       <div className="edhead">
         <div className="titlewrap">
@@ -1865,12 +1945,26 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
             <option value="720">720p</option>
             <option value="1080">1080p</option>
           </select>
-          <button className="primary" onClick={() => exportClip()} disabled={!!making || !dur}>
+          <button className="primary" onClick={openDownload} disabled={!!making || !dur || !length}>
             <Download />
-            Exportar
+            Descargar clip
           </button>
         </div>
       </div>
+      {result && !making && (
+        <div className="lastDownload">
+          <span>
+            Último archivo · {clock(result.length, true)} · {result.aspect}
+          </span>
+          <button className="plain link" onClick={() => Modal('result')}>
+            Ver archivo
+          </button>
+          <a className="button" href={result.url} download={result.filename}>
+            <Download />
+            Descargar {result.ext.toUpperCase()}
+          </a>
+        </div>
+      )}
       {err && (
         <div className="toast" role="alert">
           <Info />
@@ -1904,7 +1998,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 : src.type === 'YouTube'
                   ? 'El reproductor y el texto de YouTube se cargan por separado.'
                   : 'Transcribe el audio de Twitch desde Cortar por texto.'}{' '}
-            Para exportar el MP4 necesitas el video.
+            {canRecord
+              ? 'Descarga grabando la pestaña con audio o vincula tu video.'
+              : 'Para descargar aquí, vincula tu video. En Chrome de escritorio puedes grabar la pestaña.'}
           </span>
           {!words.length && (
             <button className="plain link" onClick={() => openText()}>
@@ -2204,6 +2300,14 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   </button>
                   {mark != null && <button onClick={() => Mark(null)}>Cancelar</button>}
                 </div>
+                <button
+                  className="montageDownload full"
+                  disabled={!!making || !length}
+                  onClick={openDownload}
+                >
+                  <Download />
+                  Descargar clip · {clock(length, true)}
+                </button>
                 {src && (
                   <button
                     className="plain link"
@@ -2375,7 +2479,8 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   move={(x, y) => Zones((old) => old.map((z, k) => (k === zone ? { ...z, x, y } : z)))}
                   seek={seekClip}
                   play={playClip}
-                  shareOK={canCapture}
+                  download={openDownload}
+                  shareOK={canRecord}
                   beginShare={() => beginShare(false)}
                 />
                 <h3>Encuadre</h3>
@@ -2549,7 +2654,31 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           </div>
         </Overlay>
       )}
-      {making && (
+      {recording && (
+        <aside
+          className="recordingStatus"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Grabación del montaje"
+        >
+          <div className="between">
+            <div className="captureCopy">
+              <strong role="status">
+                <i />
+                {making}
+              </strong>
+              <small>
+                Deja esta ventana visible y el cursor fuera del video. El tiempo de preparación queda
+                fuera del clip.
+              </small>
+            </div>
+            <span className="mono">{progress} %</span>
+            <button onClick={() => proc.current?.abort()}>Cancelar</button>
+          </div>
+          <progress value={progress} max="100" />
+        </aside>
+      )}
+      {making && !recording && (
         <Overlay title="Preparando clip" close={() => proc.current?.abort()}>
           <p>{making}</p>
           <progress value={progress} max="100" />
@@ -2562,9 +2691,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       {modal === 'link' && (
         <Overlay title="Abrir en otro dispositivo" close={close}>
           <p>
-            El enlace incluye el identificador del video, los tiempos, el perfil y el título. Solo
-            funciona con acceso al estudio. Las imágenes y los subtítulos editados se quedan en esta
-            pestaña.
+            El enlace incluye el identificador del video, los tiempos, el perfil, el encuadre y el
+            diseño del título y los subtítulos. Puedes pegarlo en la pantalla inicial. Solo funciona con
+            acceso al estudio. Las imágenes y los subtítulos editados se quedan en esta pestaña.
           </p>
           <textarea
             aria-label="Enlace del montaje"
@@ -2590,18 +2719,68 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         </Overlay>
       )}
       {modal === 'attach' && (
-        <Overlay title="Vincula tu grabación" close={close}>
-          <p>
-            El reproductor de {src?.type} permite revisar el original. Para crear un archivo nuevo con
-            tus cortes, el editor necesita acceso al video y al audio. Usa la misma grabación y se
-            conservarán los tiempos.
-          </p>
-          {bind}
-          <p>
-            {src?.type === 'YouTube'
-              ? 'Puedes descargar tus videos desde YouTube Studio, en Contenido.'
-              : 'Puedes buscar el archivo en el productor de video de Twitch.'}
-          </p>
+        <Overlay title="Descargar clip" close={close}>
+          <div className="downloadSpec">
+            {clock(length, true)} · {spans.length} {spans.length === 1 ? 'tramo' : 'tramos'} · {aspect}{' '}
+            · {quality}p
+          </div>
+          {exportError && (
+            <p className="downloadError" role="alert">
+              {exportError}
+            </p>
+          )}
+          {canRecord ? (
+            <>
+              <h3>Grabar desde {src?.type}</h3>
+              <p>
+                Comparte <b>esta pestaña de ClipSese</b> y activa <b>Compartir audio</b>. Se
+                reproducirán tus cortes con el diseño que elegiste. Solo se graba el área del
+                reproductor y el sonido de esta pestaña.
+              </p>
+              <p>
+                Deja la ventana visible y el cursor fuera del video. Tardará unos {clock(length)} más la
+                preparación. El archivo será MP4 o WebM según tu navegador.
+              </p>
+              <button className="primary full" onClick={() => exportClip()} disabled={!connected}>
+                <Download />
+                Grabar con audio
+              </button>
+              {!connected && (
+                <p>Cierra este aviso e inicia el reproductor para conectar sus controles.</p>
+              )}
+              {live && (
+                <p>Se cerrará la vista compartida actual. Confirma de nuevo el permiso con audio.</p>
+              )}
+              <p className="captureNote">
+                Si {src?.type} muestra títulos, controles o anuncios, pueden quedar en el video. Revisa
+                el resultado antes de guardarlo.
+              </p>
+            </>
+          ) : (
+            <p>
+              En este navegador la grabación de pestaña no está disponible. Abre el enlace de tus cortes
+              en Chrome de escritorio para grabar con audio o usa el archivo original en este
+              dispositivo.
+            </p>
+          )}
+          <div className="fileOption">
+            <h3>Usar la grabación original</h3>
+            <p>
+              Conserva tus cortes y diseño. Evita los rótulos del reproductor y aprovecha la calidad de
+              tu video. El archivo se procesa en tu dispositivo.
+            </p>
+            {bind}
+            <button
+              className="plain link"
+              onClick={() => {
+                Copied(false)
+                Modal('link')
+              }}
+            >
+              <Link2 />
+              Enlace de mis cortes
+            </button>
+          </div>
         </Overlay>
       )}
       {modal === 'compat' && (
@@ -2618,12 +2797,12 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       )}
       {modal === 'result' && result && (
         <Overlay title="Clip listo" close={close}>
-          <video className="result" playsInline controls src={result.url} />
           <p>
-            {clock(length, true)} · {aspect} · {quality}p · {result.ext.toUpperCase()}
+            {clock(result.length, true)} · {result.aspect} · {result.quality}p ·{' '}
+            {result.ext.toUpperCase()} · {(result.blob.size / 1048576).toFixed(1)} MB
           </p>
           <div className="actions">
-            <a className="primary button" href={result.url} download={'ClipSese.' + result.ext}>
+            <a className="primary button" href={result.url} download={result.filename}>
               <Download />
               Descargar {result.ext.toUpperCase()}
             </a>
@@ -2634,7 +2813,11 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
               </button>
             )}
           </div>
-          <p>Guarda tu archivo antes de cerrar la sesión.</p>
+          <video className="result" playsInline controls src={result.url} />
+          <p>
+            {result.tab ? 'Comprueba el encuadre y el audio antes de publicar. ' : ''}El archivo queda
+            disponible arriba hasta que exportes otro o cierres la sesión.
+          </p>
         </Overlay>
       )}
     </main>
