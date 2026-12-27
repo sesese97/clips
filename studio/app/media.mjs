@@ -1,5 +1,6 @@
+import { batches, exportPlan, fps, rate, checkOutput } from './export.mjs'
 import { cropRects } from './cutting.mjs'
-import { clamp, total, round } from './engine.mjs'
+import { clamp, round } from './engine.mjs'
 const media = () => import('./mediabunny.mjs')
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h })
 export function size(aspect, q) {
@@ -87,9 +88,14 @@ function check(sig) {
 async function load(file) {
   const m = await media()
   const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS })
-  const audio = await input.getPrimaryAudioTrack(),
-    video = await input.getPrimaryVideoTrack()
-  return { input, m, audio, video }
+  try {
+    const audio = await input.getPrimaryAudioTrack(),
+      video = await input.getPrimaryVideoTrack()
+    return { input, m, audio, video }
+  } catch (err) {
+    input.dispose()
+    throw err
+  }
 }
 async function samples(sink, a, b, hz, channels, sig) {
   let count = Math.max(1, Math.round((b - a) * hz)),
@@ -193,86 +199,108 @@ export async function analyzeFile(
     input?.dispose()
   }
 }
-export async function encode(file, edit, sig, progress) {
-  let { input, m, audio, video } = await load(file)
+
+// Only consume the chosen file. No screen, microphone, player or tab streams.
+export async function encode(file, edit, sig, progress, format = 'mp4') {
+  const plan = exportPlan(edit.spans)
+  const count = plan.at(-1).last
+  const { input, m, audio, video } = await load(file)
+  const mp4 = format === 'mp4'
+  const videoCodec = mp4 ? 'avc' : 'vp8'
+  const audioCodec = mp4 ? 'aac' : 'opus'
   let output
   try {
+    check(sig)
     const [width, height] = size(edit.aspect, edit.quality)
     const bitrate = edit.quality === 1080 ? 8100000 : 4300000
-    if (!(await m.canEncodeAudio('aac', { sampleRate: 48000, numberOfChannels: 2, bitrate: 160000 }))) {
+    const audioSettings = { sampleRate: rate, numberOfChannels: 2, bitrate: 160000 }
+    if (!video || !(await video.canDecode()) || (audio && !(await audio.canDecode())))
+      throw Error(
+        'El navegador no pudo leer el video o el audio. Prueba el MP4 de YouTube Studio en Chrome o Safari actualizado.',
+      )
+    if (mp4 && audio && !(await m.canEncodeAudio('aac', audioSettings))) {
       const { registerAacEncoder } = await import('./aac.mjs')
       registerAacEncoder()
     }
-    if (
-      !video ||
-      !(await video.canDecode()) ||
-      !(await m.canEncodeVideo('avc', { width, height, bitrate, frameRate: 30 })) ||
-      !(await m.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 160000 })) ||
-      (audio && !(await audio.canDecode()))
-    )
-      throw Error('Este navegador no tiene codificador MP4 compatible.')
+    const canWrite = async (v, a) =>
+      (await m.canEncodeVideo(v, { width, height, bitrate, frameRate: fps })) &&
+      (!audio || (await m.canEncodeAudio(a, audioSettings)))
+    if (!(await canWrite(videoCodec, audioCodec))) {
+      const err = Error(
+        'Tu navegador no puede generar ' +
+          format.toUpperCase() +
+          ' con esta resolución. Prueba en Chrome o Safari actualizado.',
+      )
+      err.webm = mp4 && (await canWrite('vp8', 'opus'))
+      throw err
+    }
     const c = canvas(width, height),
       ctx = c.getContext('2d', { alpha: false })
     const sink = new m.CanvasSink(video, { poolSize: 2 }),
       snd = audio ? new m.AudioBufferSink(audio) : null
     const frames = new m.CanvasSource(c, {
-      codec: 'avc',
+      codec: videoCodec,
       bitrate,
       keyFrameInterval: 2,
       latencyMode: 'quality',
     })
-    const ab = new m.AudioBufferSource({ codec: 'aac', bitrate: 160000 })
+    const ab = snd ? new m.AudioBufferSource({ codec: audioCodec, bitrate: 160000 }) : null
     const target = new m.BufferTarget()
-    output = new m.Output({ target, format: new m.Mp4OutputFormat({ fastStart: 'in-memory' }) })
-    output.addVideoTrack(frames, { frameRate: 30 })
-    output.addAudioTrack(ab)
+    output = new m.Output({
+      target,
+      format: mp4 ? new m.Mp4OutputFormat({ fastStart: 'in-memory' }) : new m.WebMOutputFormat(),
+    })
+    output.addVideoTrack(frames, { frameRate: fps })
+    if (ab) output.addAudioTrack(ab)
     await output.start()
-    let offset = 0,
-      frame = 0,
-      painted = 0
-    for (const { a, b } of edit.spans) {
-      let end = Math.round((offset + b - a) * 30)
-      while (frame < end) {
-        check(sig)
-        let stop = Math.min(end, frame + 75),
-          start = frame
-        let times = Array.from({ length: stop - start }, (_, i) =>
-          clamp(a + (start + i + 0.5) / 30 - offset, a, b - 0.00001),
-        )
-        const first = clamp(a + start / 30 - offset, a, b),
-          last = Math.min(b, a + stop / 30 - offset)
-        const pcm = await samples(snd, first, last, 48000, 2, sig)
-        const buffer = new AudioBuffer({
-          sampleRate: 48000,
-          numberOfChannels: 2,
-          length: (stop - start) * 1600,
-        })
-        pcm.forEach((p, i) => buffer.copyToChannel(p.subarray(0, buffer.length), i))
-        let count = 0
-        for await (const result of sink.canvasesAtTimestamps(times)) {
-          check(sig)
-          if (result) {
-            draw(ctx, result.canvas, edit, frame / 30)
-            painted++
-            count++
-          } else if (!count && frame < end - 1) throw Error('No se pudo leer un fotograma.')
-          await frames.add(frame / 30, 1 / 30)
-          frame++
-          if (frame % 5 === 0)
-            progress(Math.min(99, Math.round((frame / 30 / total(edit.spans)) * 100)))
-        }
-        if (frame !== stop) throw Error('Faltan fotogramas.')
-        await ab.add(buffer)
+    // Keep a single decoder pass per cut, including clips with long intervals
+    // between key frames. Limit working audio buffers to 2.5 seconds.
+    const firstImage = await video.getFirstTimestamp()
+    for (const part of plan) {
+      check(sig)
+      const blocks = Array.from(batches([part]))
+      const times = blocks.flatMap((block) => block.times)
+      // Some MP4s begin with a small audio lead before the first image.
+      if (firstImage > times[0] && firstImage - part.a <= 0.15 && firstImage < part.b) {
+        for (let i = 0; i < times.length && times[i] < firstImage; i++) times[i] = firstImage
       }
-      offset += b - a
+      let frame = part.first,
+        index = 0
+      for await (const result of sink.canvasesAtTimestamps(times)) {
+        check(sig)
+        if (!result || !result.canvas.width || !result.canvas.height)
+          throw Error('Falta imagen en un tramo. Comprueba que el MP4 esté completo.')
+        draw(ctx, result.canvas, edit, frame / fps)
+        await frames.add(frame / fps, 1 / fps)
+        frame++
+        if (frame % 5 === 0) progress(Math.min(99, Math.round((frame / count) * 100)))
+        const batch = blocks[index]
+        if (frame === batch.stop) {
+          if (ab) {
+            const pcm = await samples(snd, batch.from, batch.to, rate, 2, sig)
+            const buffer = new AudioBuffer({
+              sampleRate: rate,
+              numberOfChannels: 2,
+              length: batch.length,
+            })
+            pcm.forEach((p, i) => buffer.copyToChannel(p.subarray(0, buffer.length), i))
+            await ab.add(buffer)
+          }
+          index++
+        }
+      }
+      if (frame !== part.last) throw Error('Faltan fotogramas en el tramo.')
     }
-    if (painted < frame * 0.95) throw Error('Faltan imágenes en el video.')
     frames.close()
-    ab.close()
+    ab?.close()
     check(sig)
     await output.finalize()
     output = null
-    return new Blob([target.buffer], { type: 'video/mp4' })
+    check(sig)
+    const blob = new Blob([target.buffer], { type: 'video/' + format })
+    await verify(blob, count / fps, [width, height], !!audio)
+    check(sig)
+    return { blob, hasAudio: !!audio }
   } finally {
     if (output) await output.cancel().catch(() => {})
     input.dispose()
@@ -310,77 +338,15 @@ export async function fileMeta(file) {
     URL.revokeObjectURL(obj)
   }
 }
-export async function verify(blob, duration) {
+async function verify(blob, duration, dimensions, needsAudio) {
   if (!blob?.size) throw Error('El clip está vacío.')
   const info = await fileMeta(blob)
-  if (!info.width || Math.abs(info.duration - duration) > Math.max(1.4, duration * 0.04))
-    throw Error('Revisa la duración y el formato del video.')
-}
-export async function record(file, edit, sig, progress) {
-  const type = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-  ].find((t) => window.MediaRecorder?.isTypeSupported(t))
-  if (!type) throw Error('Este navegador no puede grabar el clip. Prueba otro navegador.')
-  const ac = new AudioContext(),
-    v = document.createElement('video'),
-    url = URL.createObjectURL(file)
-  const c = canvas(...size(edit.aspect, edit.quality)),
-    ctx = c.getContext('2d'),
-    stream = c.captureStream(30)
-  let rec
+  const { input, video, audio } = await load(blob)
   try {
-    v.playsInline = true
-    v.preload = 'auto'
-    const sound = ac.createMediaStreamDestination()
-    ac.createMediaElementSource(v).connect(sound)
-    stream.addTrack(sound.stream.getAudioTracks()[0])
-    const chunks = []
-    rec = new MediaRecorder(stream, {
-      mimeType: type,
-      videoBitsPerSecond: 4400000,
-      audioBitsPerSecond: 160000,
-    })
-    rec.ondataavailable = (e) => {
-      if (e.data.size) chunks.push(e.data)
-    }
-    await ac.resume()
-    v.src = url
-    await once(v, 'loadeddata', sig)
-    let offset = 0
-    for (const { a, b } of edit.spans) {
-      check(sig)
-      if (Math.abs(v.currentTime - a) > 0.001) {
-        v.currentTime = a
-        await once(v, 'seeked', sig)
-      }
-      draw(ctx, v, edit, offset)
-      if (rec.state === 'inactive') rec.start(500)
-      else rec.resume()
-      await v.play()
-      while (v.currentTime < b && !v.ended) {
-        check(sig)
-        draw(ctx, v, edit, offset + v.currentTime - a)
-        progress(Math.min(99, Math.round(((offset + v.currentTime - a) / total(edit.spans)) * 100)))
-        await new Promise((resolve) => requestAnimationFrame(resolve))
-      }
-      v.pause()
-      rec.pause()
-      offset += b - a
-    }
-    const finished = once(rec, 'stop', sig)
-    rec.stop()
-    await finished
-    return new Blob(chunks, { type: type.split(';')[0] })
+    const videoDuration = await video?.computeDuration()
+    const audioDuration = await audio?.computeDuration()
+    checkOutput({ ...info, videoDuration, audioDuration }, duration, dimensions, needsAudio)
   } finally {
-    if (rec?.state === 'recording' || rec?.state === 'paused') rec.stop()
-    stream.getTracks().forEach((t) => t.stop())
-    v.pause()
-    v.removeAttribute('src')
-    v.load()
-    URL.revokeObjectURL(url)
-    ac.close()
+    input.dispose()
   }
 }

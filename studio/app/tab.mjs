@@ -13,12 +13,12 @@ export function sameTab(track, identity) {
 export function stopTracks(stream) {
   for (const t of stream?.getTracks() || []) t.stop()
 }
-export async function requestTab(identity, audio, exporting = false) {
+export async function requestTab(identity, audio) {
   if (!identity) throw Error('Para compartir esta pestaña usa Chrome de escritorio.')
   const stream = await navigator.mediaDevices.getDisplayMedia({
     video: {
       displaySurface: 'browser',
-      frameRate: { ideal: exporting ? 30 : 20, max: 30 },
+      frameRate: { ideal: 20, max: 30 },
       cursor: 'never',
     },
     audio: audio
@@ -70,16 +70,5 @@ export function intactFrame(width, height, ratio = 16 / 9) {
     height >= 130 &&
     Number.isFinite(ratio) &&
     Math.abs(width / height / ratio - 1) < 0.035
-  )
-}
-export function visiblePlayer(el) {
-  if (!el) return false
-  const r = el.getBoundingClientRect()
-  return (
-    r.top >= -1 &&
-    r.left >= -1 &&
-    r.bottom <= window.innerHeight + 1 &&
-    r.right <= window.innerWidth + 1 &&
-    intactFrame(r.width, r.height)
   )
 }

@@ -9,7 +9,6 @@ public/*
 !public/speech.mjs
 !public/moments.mjs
 !public/voice-buffer.js
-!public/clip-audio.js
 *.mp4
 *.srt
 *.webm

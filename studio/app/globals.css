@@ -380,6 +380,18 @@ h1 span {
   font-size: 16px;
   gap: 10px;
 }
+.sourceRequirement {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #dae1e8;
+  margin-top: 12px;
+}
+.sourceRequirement svg {
+  color: var(--lime);
+}
 .sourcealt {
   margin-top: 16px;
   gap: 15px;
@@ -2319,16 +2331,58 @@ button.flip {
   border-radius: 10px;
   padding: 12px;
 }
-.modal .fileOption {
+
+.downloadSpec {
+  justify-content: space-between;
+  gap: 7px;
+}
+.downloadSpec strong {
+  color: var(--lime);
+}
+.modal .getSource {
+  padding-top: 15px;
   border-top: 1px solid var(--line);
-  padding-top: 14px;
 }
-.fileOption .link {
-  margin: 6px 18px 0 0;
+.getSource .link {
+  min-height: 32px;
+  font-size: 15px;
+  font-weight: 680;
 }
-.modal .captureNote {
-  margin-top: 10px;
+.getSource p {
+  margin-top: 4px;
+}
+.modal .exportDrop {
+  padding: 16px;
+  border: 1px dashed #49505a;
+  border-radius: 14px;
+  transition:
+    background 0.16s,
+    border-color 0.16s;
+}
+.exportDrop.dragging {
+  background: #21321a;
+  border-color: var(--lime);
+}
+.exportDrop .primary {
+  min-height: 46px;
+  font-size: 15px;
+}
+.modal .exportDrop p {
   font-size: 13px;
+  text-align: center;
+  margin-top: 10px;
+}
+.modal .exportDrop + button {
+  margin-top: 10px;
+}
+@media (max-width: 460px) {
+  .modal .exportDrop {
+    padding: 11px;
+  }
+  .exportDrop .primary {
+    font-size: 14px;
+    padding-inline: 8px;
+  }
 }
 .designTransport .downloadHere {
   flex: none;
@@ -2351,84 +2405,5 @@ button.flip {
   }
   .designTransport .downloadHere svg {
     display: none;
-  }
-}
-html:has(.recordingTab),
-body:has(.recordingTab) {
-  overflow: hidden;
-  overscroll-behavior: none;
-}
-.recordingTab .mainpanel {
-  position: static;
-  overflow: visible;
-}
-.recordingTab::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background: #090b10;
-  z-index: 70;
-}
-.recordingTab .viewport.embedded {
-  position: fixed;
-  z-index: 71;
-  left: 50%;
-  top: calc((100dvh - 126px) / 2);
-  transform: translate(-50%, -50%);
-  min-height: 0;
-  height: auto;
-  width: min(calc(100vw - 32px), calc((100dvh - 158px) * 16 / 9));
-  aspect-ratio: 16/9;
-  isolation: isolate;
-  overflow: hidden;
-}
-.recordingStatus {
-  position: fixed;
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 72;
-  width: min(980px, 96vw);
-  height: 126px;
-  padding: 14px 14px 12px;
-  background: #101419;
-  border-radius: 14px 14px 0 0;
-}
-.recordingStatus .between {
-  gap: 14px;
-}
-.captureCopy {
-  flex: 1;
-}
-.captureCopy i {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #ff745b;
-  margin-right: 9px;
-  vertical-align: 2px;
-}
-.captureCopy strong,
-.captureCopy small {
-  display: block;
-}
-.captureCopy small {
-  margin-top: 5px;
-}
-.recordingStatus progress {
-  width: 100%;
-  margin-top: 10px;
-  height: 6px;
-}
-.recordingStatus .mono {
-  color: var(--lime);
-}
-@media (max-width: 650px) {
-  .captureCopy small {
-    display: none;
-  }
-  .recordingStatus .between {
-    gap: 7px;
   }
 }
