@@ -2483,3 +2483,18 @@ button.flip {
     white-space: normal;
   }
 }
+
+.exportSteps {
+  padding-left: 1.25rem;
+  line-height: 1.45;
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.94rem;
+  color: #c9ced6;
+}
+.exportSteps b {
+  color: #fff;
+}
+.modal .button[download] {
+  justify-content: center;
+}

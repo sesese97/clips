@@ -1,7 +1,8 @@
 'use client'
 import React, { useState, useRef, useEffect } from 'react'
+import { playerPicture } from './playerExport.mjs'
 import { intactFrame } from './tab.mjs'
-import { Play, Pause, ChevronLeft, ChevronRight, Download, Link2 } from 'lucide-react'
+import { Play, Pause, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 import { size, draw } from './media.mjs'
 import { cropRects, isInside } from './cutting.mjs'
 import { clamp, clock, round } from './engine.mjs'
@@ -55,9 +56,41 @@ export function Viewfinder({
   length,
   beginShare,
   download,
+  downloadLabel,
+  frameHost,
   shareOK,
   live,
 }) {
+  const [clean, Clean] = useState(null)
+  useEffect(() => {
+    if (!frameHost || file) {
+      Clean(null)
+      return
+    }
+    const ac = new AbortController()
+    let timer
+    const tick = async () => {
+      const image = await playerPicture(frameHost.current?.querySelector('iframe'), src.id, ac.signal)
+      if (ac.signal.aborted) {
+        image?.close()
+        return
+      }
+      if (image?.width) {
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        canvas.getContext('2d').drawImage(image, 0, 0)
+        image.close()
+        Clean(canvas)
+      }
+      timer = setTimeout(tick, playing ? 100 : 460)
+    }
+    tick()
+    return () => {
+      ac.abort()
+      clearTimeout(timer)
+    }
+  }, [frameHost, file, src?.id, playing])
   const [still, Still] = useState(null),
     [snapshot, Snapshot] = useState('Guía de encuadre')
   const original = useRef(null),
@@ -102,7 +135,7 @@ export function Viewfinder({
       b = output.current
     if (!a || !b) return
     function paint() {
-      let ref = file ? video.current : still
+      let ref = file ? video.current : clean || still
       if (shared && !file) {
         const good = shared.readyState >= 2 && intactFrame(shared.videoWidth, shared.videoHeight)
         if (good && playing) {
@@ -167,7 +200,7 @@ export function Viewfinder({
       v?.removeEventListener('seeked', paint)
       v?.removeEventListener('loadeddata', paint)
     }
-  }, [file, video, shared, still, w, h, edit, zone, pos, time, playing])
+  }, [clean, file, video, shared, still, w, h, edit, zone, pos, time, playing])
   function update(e) {
     if (edit.layout === 'fit') return
     const r = e.currentTarget.getBoundingClientRect()
@@ -211,7 +244,15 @@ export function Viewfinder({
               ))}
             </div>
           )}
-          <small>{file ? 'Fotograma del original' : shared ? frameLabel : snapshot}</small>
+          <small>
+            {file
+              ? 'Fotograma del original'
+              : shared
+                ? frameLabel
+                : clean
+                  ? 'Imagen del video'
+                  : snapshot}
+          </small>
         </div>
         <canvas
           className="resultPreview"
@@ -239,11 +280,11 @@ export function Viewfinder({
           onChange={(e) => seek(+e.target.value)}
         />
         <button className="primary downloadHere" onClick={download} disabled={!length}>
-          {file ? <Download /> : <Link2 />}
-          {file ? 'Crear MP4' : 'Conectar video'}
+          <Download />
+          {downloadLabel}
         </button>
       </div>
-      {!file && !shared && (
+      {!file && !shared && !clean && (
         <p>
           La imagen fija sirve para preparar el diseño.{' '}
           {shareOK && !live ? (

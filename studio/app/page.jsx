@@ -41,6 +41,7 @@ import { trimAt, splitAt, isInside, currentRange, boundedCursor, seekState } fro
 import { connectTab, setTabIdentity, mergeWords } from './live.mjs'
 import { readRecipe } from './recipe.mjs'
 import { mp4Link, remoteFile } from './remote.mjs'
+import { renderPlayer, checkPlayer } from './playerExport.mjs'
 import { exportPlan, clipName } from './export.mjs'
 import { supportsPlayerCapture } from './tab.mjs'
 import { askReader, panelWords } from './linkReader.mjs'
@@ -394,14 +395,13 @@ function Help({ close }) {
         ver el fotograma exacto y exportar el MP4.
       </p>
       <p>
-        Al abrir un enlace se comprueba el acceso al video y al audio. Si aparece «Solo cortes», el
-        reproductor no entregó el video editable. En «Conectar video» puedes usar una copia de tu canal
-        en Fotos o un enlace directo al MP4 que admita lectura parcial. El montaje y tus encuadres se
-        conservan.
+        Para exportar tus propios videos de YouTube en Chrome de escritorio puedes usar Activar
+        descarga. La extensión procesa los tramos seleccionados durante la reproducción sin compartir tu
+        pantalla. En móvil necesitas el video o un enlace directo a un MP4 que admita lectura parcial.
       </p>
       <p>
-        Con el video disponible, pulsa Crear MP4. En iPhone o iPad, elige Compartir y después Guardar
-        video para abrir tu clip en TikTok desde Fotos. El editor no publica en tu cuenta.
+        Con el video disponible, pulsa Descargar MP4. En iPhone o iPad, elige Compartir y después
+        Guardar video para abrir tu clip en TikTok desde Fotos. El editor no publica en tu cuenta.
       </p>
       <h3>Privacidad</h3>
       <p>
@@ -700,7 +700,9 @@ export default function Studio() {
                 {!picked && fromLink(link) && (
                   <p className="sourceRequirement">
                     <Info />
-                    Revisaremos si el enlace permite crear un MP4 o solo marcar los cortes.
+                    {fromLink(link).type === 'YouTube'
+                      ? 'Para descargar desde el reproductor se necesita la extensión de ClipSese en Chrome de escritorio. En móvil usa un MP4.'
+                      : 'Para exportar un VOD de Twitch necesitas el video o su MP4 directo.'}
                   </p>
                 )}
                 {prefill.current?.url === link && (
@@ -978,7 +980,10 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     liveJob = useRef(null),
     chooserJob = useRef(null),
     [checking, Checking] = state(false),
-    [makeText, MakeText] = state(session.auto),
+    [playerAccess, PlayerAccess] = state(false),
+    [retryBridge, RetryBridge] = state(0),
+    [probing, Probing] = state(false),
+    [makeText, MakeText] = state(false),
     [captioning, Captioning] = state(false),
     captionTask = useRef(null),
     [mediaUrl, MediaUrl] = state(''),
@@ -1291,7 +1296,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     }
   }
   function onPlatform({ pos: t, duration, playing: on, title: trackTitle, ended }) {
-    if (chooserJob.current || file) return
+    if (chooserJob.current || proc.current || file) return
     if (!connected) Connected(true)
     if (!dur && duration > 0.1 && Number.isFinite(duration)) {
       Meta({ ...meta, duration })
@@ -1810,6 +1815,42 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     typeof navigator !== 'undefined' &&
     (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+  const desktopYT =
+    !file &&
+    src?.type === 'YouTube' &&
+    !onAppleMobile &&
+    typeof navigator !== 'undefined' &&
+    !/Android|Mobi/i.test(navigator.userAgent)
+  const canExport = !!file || playerAccess
+  const downloadLabel = canExport ? 'Descargar MP4' : desktopYT ? 'Activar descarga' : 'Opciones de MP4'
+  useEffect(() => {
+    if (!desktopYT) {
+      PlayerAccess(false)
+      Probing(false)
+      return
+    }
+    const controller = new AbortController()
+    const signal = controller.signal
+    let timer,
+      tries = 0
+    Probing(true)
+    async function probe() {
+      const ok = await checkPlayer(monitor.current?.querySelector('iframe'), src.id, signal)
+      if (signal.aborted) return
+      PlayerAccess(ok)
+      if (ok || ++tries >= 10) {
+        Probing(false)
+        if (ok) Modal((name) => (name === 'activate' ? '' : name))
+        return
+      }
+      timer = setTimeout(probe, 420)
+    }
+    probe()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [desktopYT, src?.id, retryBridge, connected])
   function openDownload() {
     if (making || checking) return
     ExportError('')
@@ -1817,11 +1858,14 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     if (!file) {
       liveJob.current?.controller.abort()
       DragVideo(false)
-      Modal('attach')
+      if (playerAccess && dur && length) {
+        focusPlayer()
+        exportClip(null)
+      } else Modal(desktopYT ? 'activate' : 'attach')
     } else if (dur && length) exportClip(file)
   }
   async function exportClip(sourceFile, ext = 'mp4', textDuration = 0) {
-    if (!sourceFile || proc.current) return
+    if ((!sourceFile && !playerAccess) || proc.current) return
     pause()
     Modal('')
     error('')
@@ -1888,7 +1932,17 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           ? 'Cortando el video en este dispositivo'
           : 'Uniendo los ' + spans.length + ' tramos en orden',
       )
-      const { blob, hasAudio } = await encode(sourceFile, renderEdit, sig, P, ext)
+      const { blob, hasAudio } = sourceFile
+        ? await encode(sourceFile, renderEdit, sig, P, ext)
+        : await renderPlayer(
+            monitor.current?.querySelector('iframe'),
+            src.id,
+            dur,
+            renderEdit,
+            sig,
+            P,
+            Making,
+          )
       if (sig.aborted) return
       const url = URL.createObjectURL(blob)
       if (last.current) URL.revokeObjectURL(last.current)
@@ -1935,6 +1989,11 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         Modal(e.webm ? 'compat' : 'exportError')
       }
     } finally {
+      if (!sourceFile) {
+        external.current?.pause()
+        run.current = false
+        Playing(false)
+      }
       if (proc.current === control) proc.current = null
       Making('')
     }
@@ -2092,10 +2151,10 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <button
             className="primary"
             onClick={openDownload}
-            disabled={!!making || checking || (!!file && (!dur || !length))}
+            disabled={!!making || checking || (canExport && (!dur || !length))}
           >
-            {file ? <Download /> : <Link2 />}
-            {file ? 'Crear MP4' : 'Conectar video'}
+            <Download />
+            {downloadLabel}
           </button>
         </div>
       </div>
@@ -2131,31 +2190,45 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           </button>
         </div>
       )}
-      {!file && (
+      {!canExport && (
         <div className="notice materialMissing">
           <Info />
           <div>
-            <b>Solo cortes · {src.type} no entregó el video para exportar</b>
+            <b>
+              {desktopYT
+                ? 'Descargar tus cortes de YouTube'
+                : 'Este reproductor no ofrece un MP4 en este dispositivo'}
+            </b>
             <p>
-              Puedes marcar y revisar los tiempos. Para generar el MP4, conecta el video con tus cortes
-              actuales.
+              {desktopYT
+                ? 'Activa la extensión de ClipSese una vez en Chrome. Después pulsa Descargar MP4 para unir los tramos con el diseño. No hace falta transcribir.'
+                : 'El montaje se conserva. Puedes exportarlo con el original o abrir tus cortes en Chrome de escritorio.'}
             </p>
           </div>
-          {!words.length && (
-            <button className="plain link" onClick={() => openText()}>
-              Obtener texto
+          {desktopYT && (
+            <button className="plain link" onClick={() => Modal('activate')}>
+              Ver instalación
             </button>
           )}
-          {src.type === 'YouTube' && (
-            <a
-              className="link"
-              target="_blank"
-              rel="noopener noreferrer"
-              href="https://studio.youtube.com/"
-            >
-              YouTube Studio <ExternalLink />
-            </a>
+          {src && (
+            <button className="plain link" onClick={() => Modal('link')}>
+              Enlace de mis cortes
+            </button>
           )}
+        </div>
+      )}
+      {playerAccess && !file && !making && (
+        <div className="notice mediaReady">
+          <Check />
+          <span>
+            Exportación desde YouTube · Solo tus{' '}
+            {spans.length === 1 ? 'marcas de inicio y fin' : spans.length + ' tramos'} ·{' '}
+            {clock(length, true)}
+            {cap !== 'none' && !cues.length ? ' · Sin subtítulos disponibles' : ''}
+          </span>
+          <button className="plain link" onClick={() => Modal('attach')}>
+            Usar original
+          </button>
         </div>
       )}
       {file && !making && !result && (
@@ -2272,7 +2345,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
               </>
             ) : (
               <PlatformPlayer
-                key={failed ? embedStart : src.id}
+                key={(failed ? embedStart : src.id) + '-' + retryBridge}
                 src={src}
                 start={embedStart}
                 handle={external}
@@ -2462,8 +2535,8 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   disabled={!!making || !length}
                   onClick={openDownload}
                 >
-                  {file ? <Download /> : <Link2 />}
-                  {file ? 'Crear MP4' : 'Conectar video'} · {clock(length, true)}
+                  <Download />
+                  {downloadLabel} · {clock(length, true)}
                 </button>
                 {src && (
                   <button
@@ -2637,6 +2710,8 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   seek={seekClip}
                   play={playClip}
                   download={openDownload}
+                  downloadLabel={downloadLabel}
+                  frameHost={playerAccess && !making ? monitor : null}
                   shareOK={canPreview}
                   beginShare={() => beginShare(false)}
                 />
@@ -2816,6 +2891,12 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <p role="status">
             {making} · {clock(length, true)} · {aspect} · {quality}p
           </p>
+          {playerAccess && !file && (
+            <p>
+              El reproductor avanza solo por los tramos elegidos. Mantén esta pestaña activa. El MP4 se
+              descargará al terminar.
+            </p>
+          )}
           <progress value={captioning ? undefined : progress} max="100" />
           <div className="between">
             {captioning ? (
@@ -2859,8 +2940,71 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           </button>
         </Overlay>
       )}
+      {modal === 'activate' && (
+        <Overlay title="Descarga de YouTube en Chrome" close={close}>
+          <div className="downloadSpec">
+            <strong>
+              {clock(length, true)} · {aspect} · {quality}p
+            </strong>
+            <span>{spans.length === 1 ? '1 tramo' : spans.length + ' tramos'}</span>
+          </div>
+          <p>
+            Para tus videos propios, instala el complemento una vez en Chrome de escritorio. Lee la
+            imagen y el audio del reproductor mientras pasan únicamente tus tramos. No accede al
+            micrófono, a la pantalla ni a tus archivos.
+          </p>
+          <a href="/ClipSese-Exportar.zip" download="ClipSese-Exportar.zip" className="button primary">
+            <Download />
+            Descargar extensión (.zip)
+          </a>
+          <ol className="exportSteps">
+            <li>Descomprime el ZIP en una carpeta que puedas conservar.</li>
+            <li>
+              Abre <b>chrome://extensions</b> en otra pestaña y activa <b>Modo de desarrollador</b>.
+            </li>
+            <li>
+              Elige <b>Cargar descomprimida</b> y selecciona la carpeta con manifest.json.
+            </li>
+            <li>
+              Regresa aquí y pulsa <b>Verificar instalación</b>. Se recarga solo el reproductor.
+            </li>
+          </ol>
+          <button
+            disabled={probing}
+            onClick={() => {
+              pause()
+              Connected(false)
+              Failure(false)
+              ES(Math.floor(pos))
+              Probing(true)
+              RetryBridge((n) => n + 1)
+            }}
+          >
+            {probing ? <LoaderCircle className="spin" /> : <RefreshCw />}
+            {probing ? 'Buscando extensión…' : 'Verificar instalación'}
+          </button>
+          {!probing && retryBridge > 0 && (
+            <p role="alert">
+              No se detectó el complemento. Revisa los permisos para los reproductores de YouTube y que
+              estés en Chrome de escritorio.
+            </p>
+          )}
+          <p>
+            Función experimental. Si YouTube restringe la imagen o el sonido, la descarga se detiene. El
+            archivo final es un MP4.
+          </p>
+          <div className="between">
+            <button className="plain link" onClick={() => Modal('link')}>
+              Enlace de mis cortes
+            </button>
+            <button className="plain" onClick={() => Modal('attach')}>
+              Ya tengo el original
+            </button>
+          </div>
+        </Overlay>
+      )}
       {modal === 'attach' && (
-        <Overlay title="Conectar video" close={close}>
+        <Overlay title="Exportar con el original" close={close}>
           <div className="downloadSpec">
             <strong>
               {spans.length} {spans.length === 1 ? 'tramo' : 'tramos'} · {clock(length, true)}
@@ -2935,7 +3079,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 ? 'Comprobando video…'
                 : onAppleMobile
                   ? 'Elegir de Fotos y crear MP4'
-                  : 'Conectar video y crear MP4'}
+                  : 'Elegir el original y exportar'}
             </button>
             <p>
               {onAppleMobile
@@ -2989,7 +3133,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <p className="downloadError" role="alert">
             {exportError}
           </p>
-          {modal === 'compat' ? (
+          {modal === 'compat' && file ? (
             <button className="primary" onClick={() => exportClip(file, 'webm')}>
               <Download />
               Descargar en WebM
@@ -3008,7 +3152,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
             }}
           >
             <FileVideo />
-            Elegir otro video
+            Usar el original
           </button>
         </Overlay>
       )}

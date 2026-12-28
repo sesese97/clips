@@ -357,7 +357,7 @@ export async function fileMeta(file, signal) {
     URL.revokeObjectURL(obj)
   }
 }
-async function verify(blob, duration, dimensions, needsAudio) {
+export async function verify(blob, duration, dimensions, needsAudio) {
   if (!blob?.size) throw Error('El clip está vacío.')
   const info = await fileMeta(blob)
   const { input, video, audio } = await load(blob)
