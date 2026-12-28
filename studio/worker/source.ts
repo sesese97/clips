@@ -172,6 +172,52 @@ async function get(url: string, ms = 8000) {
   if (!res.ok) throw Error('status-' + res.status)
   return res.text()
 }
+// Only an explicitly supplied progressive MP4 can be a candidate. The browser
+// must independently verify ranges, picture, audio and duration before use.
+// No credentials, DASH, player scripts, separated tracks or protected formats.
+export function publicVideo(info: any, id: string, lang: string) {
+  if (
+    info?.videoDetails?.videoId !== id ||
+    info?.playabilityStatus?.status !== 'OK' ||
+    info.videoDetails.isPrivate ||
+    info.videoDetails.isLive
+  )
+    return undefined
+  const rows = info?.streamingData?.formats
+  if (!Array.isArray(rows)) return undefined
+  const candidates = rows.filter((f: any) => {
+    if (
+      !f?.url ||
+      typeof f.url !== 'string' ||
+      f.url.length > 8192 ||
+      f.cipher ||
+      f.signatureCipher ||
+      f.drmFamilies ||
+      f.drmTrackType ||
+      !/^video\/mp4\b/.test(f.mimeType || '') ||
+      !/avc1/i.test(f.mimeType) ||
+      !/mp4a/i.test(f.mimeType) ||
+      !f.height
+    )
+      return false
+    if (f.audioTrack && !f.audioTrack.audioIsDefault && !f.audioTrack.id?.startsWith(lang)) return false
+    try {
+      const u = new URL(f.url)
+      return (
+        u.protocol === 'https:' &&
+        !u.username &&
+        !u.password &&
+        !u.port &&
+        !u.hash &&
+        u.hostname.endsWith('.googlevideo.com') &&
+        u.pathname === '/videoplayback'
+      )
+    } catch {
+      return false
+    }
+  })
+  return candidates.sort((a: any, b: any) => b.height - a.height)[0]?.url
+}
 export async function readSource(body: any) {
   const { id, type, lang } = body
   if (typeof id !== 'string' || !['es', 'en', 'auto'].includes(lang)) return {}
@@ -190,12 +236,14 @@ export async function readSource(body: any) {
     return { title, duration, words: [], status: 'audio' }
   }
   if (type !== 'YouTube' || !/^[\w-]{11}$/.test(id)) return {}
+  let media: string | undefined
   let title = 'Video de YouTube',
     duration = 0,
     status = 'unavailable'
   try {
     const html = await get('https://www.youtube.com/watch?v=' + id)
     const info = playerJson(html)
+    media = publicVideo(info, id, lang)
     title = info?.videoDetails?.title || title
     duration = Number(info?.videoDetails?.lengthSeconds || 0)
     const tracks = sortedTracks(
@@ -203,7 +251,7 @@ export async function readSource(body: any) {
       lang,
     )
     const embedded = inlineTranscript(html, duration)
-    if (embedded.length) return { title, duration, words: embedded, status: 'panel' }
+    if (embedded.length) return { title, duration, media, words: embedded, status: 'panel' }
     status = tracks.length ? 'empty' : 'unavailable'
     const seen = new Set<string>()
     for (const track of tracks.slice(0, 3)) {
@@ -220,6 +268,7 @@ export async function readSource(body: any) {
           if (words.length)
             return {
               title,
+              media,
               duration,
               words,
               status: 'captions',
@@ -236,5 +285,5 @@ export async function readSource(body: any) {
     if (/status-429/.test(String(error))) status = 'rate'
     else if (/status-(401|403)/.test(String(error))) status = 'restricted'
   }
-  return { title, duration, words: [], status }
+  return { title, duration, media, words: [], status }
 }

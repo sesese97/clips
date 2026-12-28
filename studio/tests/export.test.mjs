@@ -102,6 +102,12 @@ test('Elegir y exportar un archivo nunca invoca el grabador de pantalla ni el re
     ui + media,
     /recordLink|MediaRecorder|getDisplayMedia|captureStream|Grabar con audio/,
   )
-  assert.match(ui, /if \(exportNow && dur\) await exportClip\(f\)/)
-  assert.match(ui, /await encode\(sourceFile, edit, sig, P, ext\)/)
+  assert.match(ui, /if \(textDuration\)/)
+  assert.match(ui, /const ranges = union\(spans\)/)
+  assert.match(ui, /Omitir subtítulos y crear MP4/)
+  assert.match(
+    ui,
+    /if \(exportNow && dur\) await exportClip\(f, 'mp4', missingText && makeText \? m.duration : 0\)/,
+  )
+  assert.match(ui, /await encode\(sourceFile, renderEdit, sig, P, ext\)/)
 })

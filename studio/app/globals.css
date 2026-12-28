@@ -2407,3 +2407,79 @@ button.flip {
     display: none;
   }
 }
+.materialMissing {
+  border-color: #705835;
+  background: #261f15;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.materialMissing > div {
+  flex: 1 260px;
+}
+.materialMissing b {
+  color: #ffe1a1;
+  font-size: 15px;
+}
+.materialMissing p {
+  color: #e3d9c9;
+  font-size: 14px;
+  line-height: 1.42;
+  margin-top: 4px;
+}
+.mediaReady {
+  border-color: #3e542e;
+  color: #daefc2;
+  background: #19241c;
+}
+.directLink {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.directLink summary {
+  font-size: 14px;
+  cursor: pointer;
+  color: #d9e0e9;
+}
+.directLink p {
+  margin: 10px 0;
+}
+.directLink form,
+.saveClip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.directLink form input {
+  flex: 1 200px;
+  min-width: 0;
+}
+.saveClip > * {
+  flex: 1 160px;
+}
+.modal .directLink + button {
+  margin-top: 9px;
+}
+.sourcealt {
+  flex-wrap: wrap;
+}
+@media (max-width: 620px) {
+  .directLink form button,
+  .directLink form input {
+    width: 100%;
+    font-size: 16px;
+  }
+  .materialMissing {
+    gap: 9px;
+  }
+  .materialMissing > svg {
+    display: none;
+  }
+  .designTransport .downloadHere {
+    font-size: 12px;
+  }
+  .analyze {
+    white-space: normal;
+  }
+}

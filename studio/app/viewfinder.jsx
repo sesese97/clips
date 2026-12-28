@@ -1,7 +1,7 @@
 'use client'
 import React, { useState, useRef, useEffect } from 'react'
 import { intactFrame } from './tab.mjs'
-import { Play, Pause, ChevronLeft, ChevronRight, Download } from 'lucide-react'
+import { Play, Pause, ChevronLeft, ChevronRight, Download, Link2 } from 'lucide-react'
 import { size, draw } from './media.mjs'
 import { cropRects, isInside } from './cutting.mjs'
 import { clamp, clock, round } from './engine.mjs'
@@ -239,8 +239,8 @@ export function Viewfinder({
           onChange={(e) => seek(+e.target.value)}
         />
         <button className="primary downloadHere" onClick={download} disabled={!length}>
-          <Download />
-          Descargar clip
+          {file ? <Download /> : <Link2 />}
+          {file ? 'Crear MP4' : 'Conectar video'}
         </button>
       </div>
       {!file && !shared && (

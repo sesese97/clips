@@ -1,3 +1,4 @@
+import { remoteReader } from './remote.mjs'
 import { batches, exportPlan, fps, rate, checkOutput } from './export.mjs'
 import { cropRects } from './cutting.mjs'
 import { clamp, round } from './engine.mjs'
@@ -85,9 +86,10 @@ export function draw(c, source, edit, time) {
 function check(sig) {
   if (sig.aborted) throw new DOMException('Cancelado', 'AbortError')
 }
-async function load(file) {
+async function load(file, signal) {
   const m = await media()
-  const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS })
+  const source = file.remote ? new m.CustomSource(remoteReader(file, signal)) : new m.BlobSource(file)
+  const input = new m.Input({ source, formats: file.remote ? [m.MP4, m.QTFF] : m.ALL_FORMATS })
   try {
     const audio = await input.getPrimaryAudioTrack(),
       video = await input.getPrimaryVideoTrack()
@@ -140,7 +142,7 @@ export async function analyzeFile(
 ) {
   let worker, input
   try {
-    const data = await load(file)
+    const data = await load(file, sig)
     input = data.input
     if (!data.audio || !(await data.audio.canDecode()))
       throw Error('Este navegador no puede leer el audio. Prueba la grabación en MP4 con audio AAC.')
@@ -204,7 +206,7 @@ export async function analyzeFile(
 export async function encode(file, edit, sig, progress, format = 'mp4') {
   const plan = exportPlan(edit.spans)
   const count = plan.at(-1).last
-  const { input, m, audio, video } = await load(file)
+  const { input, m, audio, video } = await load(file, sig)
   const mp4 = format === 'mp4'
   const videoCodec = mp4 ? 'avc' : 'vp8'
   const audioCodec = mp4 ? 'aac' : 'opus'
@@ -322,7 +324,24 @@ function once(v, type, sig, ms = 30000) {
     sig?.addEventListener('abort', err, { once: true })
   })
 }
-export async function fileMeta(file) {
+export async function fileMeta(file, signal) {
+  if (file.remote) {
+    const { input, video, audio } = await load(file, signal)
+    try {
+      if (!video || !(await video.canDecode()))
+        throw Error('Este navegador no pudo abrir la imagen del MP4.')
+      if (!audio || !(await audio.canDecode()))
+        throw Error('El enlace no aporta una pista de audio compatible.')
+      const duration = (await input.getDurationFromMetadata()) ?? (await input.computeDuration())
+      const width = await video.getDisplayWidth(),
+        height = await video.getDisplayHeight()
+      if (!Number.isFinite(duration) || duration <= 0 || !width || !height)
+        throw Error('No se pudo comprobar la duración del video.')
+      return { width, height, duration }
+    } finally {
+      input.dispose()
+    }
+  }
   const obj = URL.createObjectURL(file),
     v = document.createElement('video')
   try {

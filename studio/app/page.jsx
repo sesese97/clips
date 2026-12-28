@@ -40,6 +40,7 @@ import { transcriptIndex, editRanges, applyEdits, retainEdits, captionWords } fr
 import { trimAt, splitAt, isInside, currentRange, boundedCursor, seekState } from './cutting.mjs'
 import { connectTab, setTabIdentity, mergeWords } from './live.mjs'
 import { readRecipe } from './recipe.mjs'
+import { mp4Link, remoteFile } from './remote.mjs'
 import { exportPlan, clipName } from './export.mjs'
 import { supportsPlayerCapture } from './tab.mjs'
 import { askReader, panelWords } from './linkReader.mjs'
@@ -393,10 +394,14 @@ function Help({ close }) {
         ver el fotograma exacto y exportar el MP4.
       </p>
       <p>
-        Si solo tienes el enlace, pulsa Descargar clip y consigue el video completo desde tu canal. En
-        YouTube Studio, abre Contenido y selecciona ⋮ → Descargar en tu video. Vuelve a esta pestaña y
-        elige ese MP4. ClipSese une tus tramos en orden, con su audio y tu diseño. El video se lee en
-        este dispositivo. Puedes hacer más clips de ese video sin volver a elegirlo.
+        Al abrir un enlace se comprueba el acceso al video y al audio. Si aparece «Solo cortes», el
+        reproductor no entregó el video editable. En «Conectar video» puedes usar una copia de tu canal
+        en Fotos o un enlace directo al MP4 que admita lectura parcial. El montaje y tus encuadres se
+        conservan.
+      </p>
+      <p>
+        Con el video disponible, pulsa Crear MP4. En iPhone o iPad, elige Compartir y después Guardar
+        video para abrir tu clip en TikTok desde Fotos. El editor no publica en tu cuenta.
       </p>
       <h3>Privacidad</h3>
       <p>
@@ -483,8 +488,9 @@ export default function Studio() {
     if (busy) return
     const source = fromLink(link),
       recipe = !example && source && prefill.current?.url === source.url ? prefill.current : null
-    if (!example && !picked && !source) {
-      Warn('Pega un enlace HTTPS de YouTube o Twitch a un video publicado, o elige tu grabación.')
+    const direct = !example && !picked && !source && mp4Link(link, location.origin)
+    if (!example && !picked && !source && !direct) {
+      Warn('Pega el enlace de YouTube, de Twitch o de un MP4, o selecciona un video.')
       return
     }
     Warn('')
@@ -492,11 +498,11 @@ export default function Studio() {
       signal = control.signal
     try {
       Busy('Abriendo video…')
-      const file = example
+      let file = example
         ? new File([await (await fetch('/ejemplo.mp4', { signal })).blob()], 'Ejemplo.mp4', {
             type: 'video/mp4',
           })
-        : picked
+        : picked || (direct ? await remoteFile(direct, signal) : null)
       let meta,
         transcriptStatus = '',
         trackLanguage = '',
@@ -504,13 +510,13 @@ export default function Studio() {
         words = [],
         src = file && !recipe ? null : source
       if (file) {
-        meta = await fileMeta(file)
+        meta = await fileMeta(file, signal)
         if (recipe && Math.max(...recipe.parts.map((s) => s.b)) > meta.duration + 0.02)
           throw Error('El archivo es más corto que los tramos elegidos.')
         label = example ? 'Ejemplo · Fantasy y pack opening' : file.name
         if (example) words = parseSubs(demoSubs)
       } else {
-        Busy('Buscando subtítulos…')
+        Busy('Comprobando video y subtítulos…')
         const info = await fetch('/engine/source', {
           method: 'POST',
           body: JSON.stringify({ type: src.type, id: src.id, lang }),
@@ -522,7 +528,8 @@ export default function Studio() {
           .catch(() => ({}))
         meta = {
           duration: Math.max(
-            info.duration || recipe?.duration || 0,
+            info.duration || 0,
+            recipe?.duration || 0,
             ...(recipe?.parts.map((v) => v.b) || [0]),
           ),
           width: 1920,
@@ -532,6 +539,21 @@ export default function Studio() {
         words = Array.isArray(info.words) ? info.words : []
         transcriptStatus = info.status || 'unavailable'
         trackLanguage = info.language || ''
+        if (info.media && !signal.aborted) {
+          Busy('Comprobando imagen y audio…')
+          try {
+            const candidate = await remoteFile(info.media, signal)
+            const sourceMeta = await fileMeta(candidate, signal)
+            if (recipe) exportPlan(recipe.parts, sourceMeta.duration)
+            if (!meta.duration || Math.abs(sourceMeta.duration - meta.duration) <= 3) {
+              file = candidate
+              meta = sourceMeta
+            }
+          } catch {
+            // The platform may expose a player without an accessible file.
+            // Keep the playable embed, transcript and editing timeline.
+          }
+        }
       }
       if (signal.aborted) return
       Session({
@@ -547,7 +569,7 @@ export default function Studio() {
         lang,
         focus,
         target,
-        auto,
+        auto: auto && !words.length,
         example,
       })
       window.scrollTo(0, 0)
@@ -656,7 +678,7 @@ export default function Studio() {
                         type="text"
                         inputMode="url"
                         autoComplete="off"
-                        placeholder="Enlace de YouTube, Twitch o de tus cortes"
+                        placeholder="YouTube, Twitch, MP4 o enlace de tus cortes"
                         value={link}
                         onChange={(e) => {
                           pasteLink(e.target.value)
@@ -667,33 +689,38 @@ export default function Studio() {
                   )}
                   <button className="primary analyze" disabled={!!busy}>
                     {busy ? <LoaderCircle className="spin" /> : <Sparkles />}
-                    {busy ? 'Abriendo…' : auto ? 'Analizar' : 'Abrir video'}
+                    {busy ||
+                      (prefill.current?.url === link
+                        ? 'Abrir montaje'
+                        : auto
+                          ? 'Analizar'
+                          : 'Abrir video')}
                   </button>
                 </div>
                 {!picked && fromLink(link) && (
                   <p className="sourceRequirement">
                     <Info />
-                    Para descargar el clip necesitarás una copia del video. Puedes marcar los cortes
-                    desde el enlace.
+                    Revisaremos si el enlace permite crear un MP4 o solo marcar los cortes.
                   </p>
                 )}
                 {prefill.current?.url === link && (
                   <p className="note">
                     <Check />
-                    Montaje listo con {prefill.current.parts.length}{' '}
-                    {prefill.current.parts.length === 1 ? 'tramo' : 'tramos'}. Pulsa{' '}
-                    {auto ? 'Analizar' : 'Abrir video'} para abrirlo.
+                    {prefill.current.parts.length}{' '}
+                    {prefill.current.parts.length === 1 ? 'tramo' : 'tramos'} ·{' '}
+                    {clock(total(prefill.current.parts), true)} ·{' '}
+                    {prefill.current.design?.aspect || 'Encuadre guardado'} · Cortes recuperados
                   </p>
                 )}
                 <div className="sourcealt">
                   <button className="plain link" type="button" onClick={() => choose.current.click()}>
                     <Upload />
-                    {picked ? 'Cambiar archivo' : 'Elegir archivo'}
+                    {picked ? 'Cambiar video' : 'Elegir video'}
                   </button>
                   <input
                     ref={choose}
                     type="file"
-                    accept="video/*,.mkv,.m4v"
+                    accept="video/*"
                     hidden
                     onChange={(e) => {
                       fileHandler(e.target.files[0])
@@ -785,9 +812,9 @@ export default function Studio() {
             </small>
           </div>
           <p className="explain">
-            El enlace permite marcar cortes y buscar subtítulos de YouTube. Para exportar, elige una vez
-            el video completo en tu dispositivo. Puedes obtenerlo desde tu canal en YouTube Studio. El
-            archivo se procesa aquí.
+            Los enlaces de YouTube y Twitch pueden abrir solo el reproductor. Para crear un MP4
+            necesitas acceso al video y al audio. También puedes usar un enlace directo al MP4 con
+            lectura por partes. Los cortes se procesan en tu dispositivo.
           </p>
         </main>
       ) : (
@@ -951,6 +978,11 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     liveJob = useRef(null),
     chooserJob = useRef(null),
     [checking, Checking] = state(false),
+    [makeText, MakeText] = state(session.auto),
+    [captioning, Captioning] = state(false),
+    captionTask = useRef(null),
+    [mediaUrl, MediaUrl] = state(''),
+    [shareHint, ShareHint] = state(''),
     [dragVideo, DragVideo] = state(false),
     [exportError, ExportError] = state(''),
     sourceJob = useRef(null),
@@ -1305,7 +1337,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   useEffect(() => {
     if (!file) return
     const v = video.current,
-      url = URL.createObjectURL(file)
+      url = file.remote ? file.url : URL.createObjectURL(file)
+    if (file.remote) v.crossOrigin = 'anonymous'
+    else v.removeAttribute('crossorigin')
     v.src = url
     v.load()
     Waiting(true)
@@ -1313,7 +1347,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       v.pause()
       v.removeAttribute('src')
       v.load()
-      URL.revokeObjectURL(url)
+      if (!file.remote) URL.revokeObjectURL(url)
     }
   }, [file])
   onFrame.current = () => {
@@ -1409,11 +1443,16 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         })
       }
     }
-    if (session.file) analyze(session.file, dur, recipe?.parts, example || !session.auto)
+    if (
+      session.file &&
+      (!session.file.remote || (session.auto && !session.words.length && recipe?.parts))
+    )
+      analyze(session.file, dur, recipe?.parts, example || !session.auto)
     return () => {
       clearTimeout(timer.current)
       clearTimeout(scrub.current)
       proc.current?.abort()
+      chooserJob.current?.abort()
       chooserJob.current = null
       sourceJob.current?.abort()
       liveJob.current?.controller.abort()
@@ -1682,15 +1721,21 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     e.target.value = ''
     if (f) attachVideo(f, modal === 'attach')
   }
+  const missingText = cap !== 'none' && !cues.length && dur > 0
   async function attachVideo(f, exportNow) {
     if (chooserJob.current || proc.current) return
-    const job = (chooserJob.current = {})
+    const job = (chooserJob.current = new AbortController())
     Checking(true)
     ExportError('')
     try {
+      if (typeof f === 'string') {
+        const direct = mp4Link(f, location.origin)
+        if (!direct) throw Error('Pega el enlace HTTPS directo al archivo .mp4, .mov o .m4v.')
+        f = await remoteFile(direct, job.signal)
+      }
       if (!f?.size || (!f.type.startsWith('video/') && !/\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name)))
         throw Error('Elige el archivo de video completo. El enlace por sí solo no contiene el MP4.')
-      const m = await fileMeta(f)
+      const m = await fileMeta(f, job.signal)
       if (job !== chooserJob.current) return
       if (dur) exportPlan(spans, m.duration)
       if (
@@ -1711,14 +1756,16 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
       Reading(false)
       Refreshing(false)
       if (!dur) Spans([{ a: 0, b: Math.min(m.duration, target) }])
+      stopASR()
+      MediaUrl('')
       File(f)
       Meta(m)
-      Label(f.name)
+      if (!f.remote || !src) Label(f.name)
       Modal('')
       // The first export must use the File from this event. React has not yet
       // committed the change from the embedded player to the local video.
-      if (exportNow && dur) await exportClip(f)
-      else analyze(f, m.duration, null, !!words.length && !coverage)
+      if (exportNow && dur) await exportClip(f, 'mp4', missingText && makeText ? m.duration : 0)
+      else if (!f.remote) analyze(f, m.duration, null, !!words.length && !coverage)
     } catch (ex) {
       if (job === chooserJob.current) {
         if (exportNow) ExportError(ex.message)
@@ -1764,16 +1811,16 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
   function openDownload() {
-    if (making || checking || !dur || !length) return
+    if (making || checking) return
     ExportError('')
     pause()
     if (!file) {
       liveJob.current?.controller.abort()
       DragVideo(false)
       Modal('attach')
-    } else exportClip(file)
+    } else if (dur && length) exportClip(file)
   }
-  async function exportClip(sourceFile, ext = 'mp4') {
+  async function exportClip(sourceFile, ext = 'mp4', textDuration = 0) {
     if (!sourceFile || proc.current) return
     pause()
     Modal('')
@@ -1782,19 +1829,91 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
     P(0)
     const control = (proc.current = new AbortController())
     const sig = control.signal
+    let renderEdit = edit,
+      captionWarning = ''
     try {
+      if (textDuration) {
+        // Use the selected ranges only. A missing model or a skipped transcription
+        // must never prevent the user from downloading the video.
+        const task = (captionTask.current = new AbortController())
+        const abort = () => task.abort()
+        sig.addEventListener('abort', abort, { once: true })
+        Captioning(true)
+        Making('Preparando subtítulos del montaje')
+        const ranges = union(spans)
+        let transcript = raw,
+          done = 0
+        try {
+          await analyzeFile(
+            sourceFile,
+            textDuration,
+            lang,
+            task.signal,
+            (x) => {
+              if (task.signal.aborted) return
+              if (x.stage) {
+                Making(x.stage)
+                return
+              }
+              transcript = mergeWords(transcript, x)
+              done += x.b - x.a
+              Making('Transcribiendo el montaje · ' + clock(done) + ' de ' + clock(total(ranges)))
+            },
+            false,
+            ranges,
+          )
+          if (!task.signal.aborted) {
+            const fresh = applyEdits(correct(transcript, dictionary), edits, (rows) =>
+              correct(rows, dictionary),
+            )
+            renderEdit = { ...edit, cues: makeCues(spans, captionWords(fresh)) }
+            Raw(transcript)
+            Coverage((old) => (old === null ? null : union([...old, ...ranges])))
+            if (!renderEdit.cues.length)
+              captionWarning = 'No se detectó voz en los tramos. El clip está listo sin subtítulos.'
+          }
+        } catch {
+          if (!task.signal.aborted)
+            captionWarning =
+              'El clip está listo sin subtítulos. Para volver a intentarlo, usa Cortar por texto y transcribe solo el montaje.'
+        } finally {
+          sig.removeEventListener('abort', abort)
+          captionTask.current = null
+          Captioning(false)
+        }
+        if (sig.aborted) return
+      }
       Making(
         spans.length === 1
           ? 'Cortando el video en este dispositivo'
           : 'Uniendo los ' + spans.length + ' tramos en orden',
       )
-      const { blob, hasAudio } = await encode(sourceFile, edit, sig, P, ext)
+      const { blob, hasAudio } = await encode(sourceFile, renderEdit, sig, P, ext)
       if (sig.aborted) return
       const url = URL.createObjectURL(blob)
       if (last.current) URL.revokeObjectURL(last.current)
       last.current = url
       const filename = clipName(title, ext)
-      Result({ url, blob, ext, filename, length, aspect, quality, hasAudio, parts: spans.length })
+      const downloadable = new window.File([blob], filename, { type: blob.type })
+      let canShare = false
+      try {
+        canShare = !!navigator.share && !!navigator.canShare?.({ files: [downloadable] })
+      } catch {}
+      ShareHint('')
+      Result({
+        url,
+        blob,
+        ext,
+        filename,
+        length,
+        aspect,
+        quality,
+        hasAudio,
+        parts: spans.length,
+        captionWarning,
+        downloadable,
+        canShare,
+      })
       Modal('result')
       // A real download link stays available if the browser requires a fresh tap.
       if (!onAppleMobile) {
@@ -1822,11 +1941,11 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   }
   async function share() {
     try {
-      let files = [new window.File([result.blob], result.filename, { type: result.blob.type })]
-      if (navigator.canShare?.({ files })) await navigator.share({ files })
-      else error('Usa Descargar para guardar el video en Archivos.')
+      ShareHint('')
+      await navigator.share({ files: [result.downloadable] })
     } catch (e) {
-      if (e.name !== 'AbortError') error('Usa Descargar para guardar el clip.')
+      if (e.name !== 'AbortError')
+        ShareHint('No se abrió el menú. Usa Descargar MP4 y comparte el archivo desde Descargas.')
     }
   }
   const someGaps = useMemo(() => {
@@ -1861,8 +1980,10 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
   )
   const close = () => {
     if (modal === 'attach') {
+      chooserJob.current?.abort()
       chooserJob.current = null
       Checking(false)
+      MediaUrl('')
       DragVideo(false)
     }
     Modal('')
@@ -1950,7 +2071,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         attachVideo(e.dataTransfer.files[0], true)
       }}
     >
-      <input ref={attachInput} type="file" accept="video/*,.mkv,.m4v,.mp4" hidden onChange={addFile} />
+      <input ref={attachInput} type="file" accept="video/*" hidden onChange={addFile} />
       <div className="edhead">
         <div className="titlewrap">
           <small>
@@ -1968,9 +2089,13 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
             <option value="720">720p</option>
             <option value="1080">1080p</option>
           </select>
-          <button className="primary" onClick={openDownload} disabled={!!making || !dur || !length}>
-            <Download />
-            Descargar clip
+          <button
+            className="primary"
+            onClick={openDownload}
+            disabled={!!making || checking || (!!file && (!dur || !length))}
+          >
+            {file ? <Download /> : <Link2 />}
+            {file ? 'Crear MP4' : 'Conectar video'}
           </button>
         </div>
       </div>
@@ -2007,28 +2132,39 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         </div>
       )}
       {!file && (
-        <div className="notice">
+        <div className="notice materialMissing">
           <Info />
-          <span>
-            {words.length
-              ? captionsState === 'voice'
-                ? 'Voz transcrita en este dispositivo'
-                : captionsState === 'imported'
-                  ? 'Subtítulos importados'
-                  : 'Subtítulos de ' + src.type + (languageTrack ? ' · ' + languageTrack : '')
-              : live && liveJob.current?.listen
-                ? 'Transcripción en curso'
-                : src.type === 'YouTube'
-                  ? 'El reproductor y el texto de YouTube se cargan por separado.'
-                  : 'Transcribe el audio de Twitch desde Cortar por texto.'}{' '}
-            Para unir los cortes en un MP4, elige el video completo una vez en Descargar clip.
-          </span>
+          <div>
+            <b>Solo cortes · {src.type} no entregó el video para exportar</b>
+            <p>
+              Puedes marcar y revisar los tiempos. Para generar el MP4, conecta el video con tus cortes
+              actuales.
+            </p>
+          </div>
           {!words.length && (
             <button className="plain link" onClick={() => openText()}>
               Obtener texto
             </button>
           )}
-          {bind}
+          {src.type === 'YouTube' && (
+            <a
+              className="link"
+              target="_blank"
+              rel="noopener noreferrer"
+              href="https://studio.youtube.com/"
+            >
+              YouTube Studio <ExternalLink />
+            </a>
+          )}
+        </div>
+      )}
+      {file && !making && !result && (
+        <div className="notice mediaReady">
+          <Check />
+          <span>
+            Video conectado · {aspect === '9:16' ? 'Vertical para TikTok' : aspect} · {quality}p ·{' '}
+            {clock(length, true)}
+          </span>
         </div>
       )}
       {live && (
@@ -2101,7 +2237,7 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                 <video
                   ref={video}
                   playsInline
-                  preload="auto"
+                  preload={file.remote ? 'metadata' : 'auto'}
                   className="sourcevideo"
                   onLoadedMetadata={() => {
                     video.current.currentTime = pos
@@ -2326,8 +2462,8 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
                   disabled={!!making || !length}
                   onClick={openDownload}
                 >
-                  <Download />
-                  Descargar clip · {clock(length, true)}
+                  {file ? <Download /> : <Link2 />}
+                  {file ? 'Crear MP4' : 'Conectar video'} · {clock(length, true)}
                 </button>
                 {src && (
                   <button
@@ -2680,9 +2816,15 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <p role="status">
             {making} · {clock(length, true)} · {aspect} · {quality}p
           </p>
-          <progress value={progress} max="100" />
+          <progress value={captioning ? undefined : progress} max="100" />
           <div className="between">
-            <b>{progress} %</b>
+            {captioning ? (
+              <button className="link plain" onClick={() => captionTask.current?.abort()}>
+                Omitir subtítulos y crear MP4
+              </button>
+            ) : (
+              <b>{progress} %</b>
+            )}
             <button onClick={() => proc.current?.abort()}>Cancelar</button>
           </div>
         </Overlay>
@@ -2718,48 +2860,51 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
         </Overlay>
       )}
       {modal === 'attach' && (
-        <Overlay title="Descargar clip" close={close}>
+        <Overlay title="Conectar video" close={close}>
           <div className="downloadSpec">
             <strong>
-              {spans.length} {spans.length === 1 ? 'tramo' : 'tramos'} → 1 MP4
+              {spans.length} {spans.length === 1 ? 'tramo' : 'tramos'} · {clock(length, true)}
             </strong>
             <span>
-              {clock(length, true)} · {aspect} · {quality}p
+              {aspect} · {quality}p
             </span>
           </div>
           <p>
-            {src && 'El enlace de ' + src.type + ' permite elegir los tiempos. '}Para unir los cortes
-            con tu diseño, elige una vez el video completo.
+            {!file && src
+              ? 'Tu montaje conserva los tiempos y el diseño. ' +
+                src.type +
+                ' solo abrió el reproductor. '
+              : ''}
+            Al conectar la imagen y el audio, ClipSese crea un solo MP4 en este dispositivo.
           </p>
-          {!src ? null : src.type === 'YouTube' ? (
+          {src && (
             <div className="getSource">
               <a
                 className="link"
-                href="https://studio.youtube.com/"
+                href={
+                  src.type === 'YouTube'
+                    ? 'https://studio.youtube.com/'
+                    : 'https://dashboard.twitch.tv/'
+                }
                 target="_blank"
-                rel="noopener noreferrer"
+                rel="noreferrer"
               >
-                <Platform /> Abrir YouTube Studio <ExternalLink />
+                <Platform twitch={src.type === 'Twitch'} />{' '}
+                {src.type === 'YouTube' ? 'Abrir YouTube Studio' : 'Abrir Twitch'} <ExternalLink />
               </a>
               <p>
-                En <b>Contenido</b>, busca tu video de {clock(dur)} y pulsa{' '}
-                <b>⋮ → {onAppleMobile ? 'Guardar en el dispositivo' : 'Descargar'}</b>. Vuelve aquí con
-                el MP4.
-              </p>
-            </div>
-          ) : (
-            <div className="getSource">
-              <a
-                className="link"
-                href="https://dashboard.twitch.tv/"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Platform twitch /> Abrir panel de Twitch <ExternalLink />
-              </a>
-              <p>
-                Busca tu directo en <b>Contenido → Productor de video</b>. Descárgalo si sigue
-                disponible y vuelve aquí con el archivo.
+                {src.type === 'YouTube' ? (
+                  <>
+                    En <b>Contenido</b>, busca tu video de {clock(dur)} y pulsa{' '}
+                    <b>⋮ → {onAppleMobile ? 'Guardar en el dispositivo' : 'Descargar'}</b>. Vuelve a
+                    esta pestaña.
+                  </>
+                ) : (
+                  <>
+                    Busca el directo en <b>Contenido → Productor de video</b> y descarga el video si
+                    está disponible.
+                  </>
+                )}
               </p>
             </div>
           )}
@@ -2768,6 +2913,17 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
               {exportError}
             </p>
           )}
+          {missingText && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={makeText}
+                disabled={checking}
+                onChange={(e) => MakeText(e.target.checked)}
+              />
+              Generar subtítulos solo para el montaje ({clock(length, true)})
+            </label>
+          )}
           <div className={'exportDrop' + (dragVideo ? ' dragging' : '')}>
             <button
               className="primary full"
@@ -2775,26 +2931,57 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
               onClick={() => attachInput.current.click()}
             >
               {checking ? <LoaderCircle className="spin" /> : <FileVideo />}
-              {checking ? 'Revisando el video…' : 'Elegir video y crear MP4'}
+              {checking
+                ? 'Comprobando video…'
+                : onAppleMobile
+                  ? 'Elegir de Fotos y crear MP4'
+                  : 'Conectar video y crear MP4'}
             </button>
             <p>
               {onAppleMobile
-                ? 'Elige el video en Fotos o Archivos.'
-                : 'También puedes arrastrar el archivo aquí.'}{' '}
-              ClipSese lo procesa en tu dispositivo y conserva tus cortes.
+                ? 'Selecciona Fototeca y toca el video que guardaste.'
+                : 'Puedes arrastrar aquí el video completo.'}{' '}
+              El original se queda en tu dispositivo.
             </p>
           </div>
-          <button
-            className="plain link"
-            disabled={checking}
-            onClick={() => {
-              Copied(false)
-              Modal('link')
-            }}
-          >
-            <Link2 />
-            Enlace de mis cortes
-          </button>
+          <details className="directLink">
+            <summary>Tengo un enlace directo al MP4</summary>
+            <p>
+              Usa una dirección de tu propio video que permita leerlo por partes. Un enlace al
+              reproductor no contiene el archivo.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                attachVideo(mediaUrl.trim(), true)
+              }}
+            >
+              <input
+                aria-label="Enlace directo al MP4"
+                inputMode="url"
+                autoComplete="off"
+                type="url"
+                placeholder="https://…/video.mp4"
+                value={mediaUrl}
+                onChange={(e) => MediaUrl(e.target.value)}
+              />
+              <button disabled={!mediaUrl.trim() || checking}>Conectar y crear MP4</button>
+            </form>
+          </details>
+          {src && (
+            <button
+              className="plain link"
+              disabled={checking}
+              onClick={() => {
+                Copied(false)
+                MediaUrl('')
+                Modal('link')
+              }}
+            >
+              <Link2 />
+              Enlace de mis cortes
+            </button>
+          )}
         </Overlay>
       )}
       {(modal === 'compat' || modal === 'exportError') && (
@@ -2832,18 +3019,26 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
             {result.aspect} · {result.quality}p · {result.ext.toUpperCase()} ·{' '}
             {(result.blob.size / 1048576).toFixed(1)} MB
           </p>
-          <div className="actions">
-            <a className="primary button" href={result.url} download={result.filename}>
+          <div className="saveClip">
+            {result.canShare && (
+              <button className={onAppleMobile ? 'primary' : ''} onClick={share}>
+                <Share2 />
+                {onAppleMobile && result.ext === 'mp4'
+                  ? 'Compartir o guardar en Fotos'
+                  : 'Compartir video'}
+              </button>
+            )}
+            <a
+              className={(onAppleMobile && result.canShare ? '' : 'primary ') + 'button'}
+              href={result.url}
+              download={result.filename}
+            >
               <Download />
               Descargar {result.ext.toUpperCase()}
             </a>
-            {!!navigator.share && (
-              <button onClick={share}>
-                <Share2 />
-                Compartir
-              </button>
-            )}
           </div>
+          {shareHint && <p role="alert">{shareHint}</p>}
+          {result.captionWarning && <p role="status">{result.captionWarning}</p>}
           {!result.hasAudio && (
             <p className="downloadError">
               El original no contiene una pista de audio. Este clip no tiene sonido.
@@ -2852,7 +3047,9 @@ function Editor({ session, custom, dictOpen, dictionaryTarget }) {
           <video className="result" playsInline controls src={result.url} />
           <p>
             {onAppleMobile
-              ? 'Usa Descargar para guardarlo en Archivos o Compartir para elegir dónde guardarlo.'
+              ? result.canShare && result.ext === 'mp4'
+                ? 'Para TikTok, abre Compartir y toca Guardar video. Luego selecciona el clip en Fotos.'
+                : 'Usa Descargar y abre el archivo desde Descargas.'
               : 'Si no empezó la descarga, pulsa el botón de arriba.'}{' '}
             Puedes volver a descargar este archivo hasta que exportes otro o cierres el editor.
           </p>
